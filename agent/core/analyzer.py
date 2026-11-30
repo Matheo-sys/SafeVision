@@ -59,6 +59,7 @@ class LocalAnalyzer:
             raise ValueError(f"threshold must be between 0.0 and 1.0, got {threshold}")
 
         self.threshold: float = threshold
+        self.last_detections: list[Detection] = []
         requested_providers = (
             list(providers) if providers is not None else list(DEFAULT_PROVIDERS)
         )
@@ -94,16 +95,21 @@ class LocalAnalyzer:
         """Return the active ONNX Runtime execution providers."""
         return list(self.detector.onnx_session.get_providers())
 
-    def analyze_frame(self, img_bgr: NDArray[np.uint8]) -> AnalysisResult:
-        """Run local ONNX inference on an in-memory BGR frame (no disk/network I/O)."""
-        if img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
+    def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
+        """Run local ONNX inference on an in-memory RGB frame (no disk/network I/O).
+
+        nudenet 3.4.2 applies COLOR_RGBA2BGR then blobFromImage(swapRB=True),
+        so passing an RGB array ensures YOLOv8 receives true RGB channels.
+        """
+        if img_rgb.ndim != 3 or img_rgb.shape[2] != 3:
             raise ValueError(
-                f"Expected a 3-channel BGR image array (H, W, 3), got shape {img_bgr.shape}"
+                f"Expected a 3-channel RGB image array (H, W, 3), got shape {img_rgb.shape}"
             )
 
         start = time.perf_counter()
-        detections: list[Detection] = self.detector.detect(img_bgr)
+        detections: list[Detection] = self.detector.detect(img_rgb)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
+        self.last_detections = detections
 
         alerts = [
             detection

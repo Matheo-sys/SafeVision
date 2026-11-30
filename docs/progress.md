@@ -9,9 +9,9 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Validation manuelle de la détection visuelle en conditions réelles (US `1.1.1`) et préparation de la catégorisation multi-seuils (US `1.1.2`).
+* **Tâche active :** Catégorisation multi-risques (`adult_explicit`, `adult_suggestive`, `violence`, `gore`) par seuils d'âge via un modèle ONNX vision-langage léger (`MobileCLIP` / `CLIP`).
 * **User Story cible :** `1.1.2` — Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge.
-* **Statut :** US `1.1.1` implémentée et validée en local sur la branche `feat/us-1.1.1-local-onnx-capture` (~19–20 ms via CoreML à 2 FPS).
+* **Statut :** US `1.1.1` validée et fusionnée sur `main` (~18–25 ms sur CoreML à 2 FPS) ; démarrage de l'US `1.1.2`.
 
 ---
 
@@ -50,7 +50,8 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
-* **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `agent/requirements.txt`, `GEMINI.md` : Implémentation de l'US `1.1.1` (capture `mss` 2 FPS redimensionnée `640x360` en RAM, inférence locale ONNX via `NudeDetector` avec `CoreMLExecutionProvider` ~19–20 ms, 5 tests unitaires/intégration verts) et verrouillage de Python 3.13 pour l'Agent Desktop.
+* **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py` : Correction du pipeline image (passage en RGB pour contourner la double inversion de `nudenet 3.4.2`, redimensionnement proportionnel max `960 px`, `mss.MSS()`, mode `--debug` métadonnées seules, 6/6 tests verts) et validation de la fusion US `1.1.1` sur `main`.
+* **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `agent/requirements.txt`, `GEMINI.md` : Implémentation de l'US `1.1.1` (capture `mss` 2 FPS redimensionnée en RAM, inférence locale ONNX via `NudeDetector` avec `CoreMLExecutionProvider` ~19–20 ms, tests unitaires/intégration verts) et verrouillage de Python 3.13 pour l'Agent Desktop.
 * **30/11/2026** — `.gitignore`, `.agents/skills/safevision-git/` : Initialisation du dépôt Git local (`main`), configuration du `.gitignore` (stack + Privacy by Design) et création du skill `safevision-git` avec script de contrôle pré-commit.
 * **30/11/2026** — `GEMINI.md`, `docs/ARCHITECTURE.md`, `docs/PROGRESS.md` : Mise en place des fichiers de cadrage Antigravity, traduction de l'arbre fonctionnel en architecture technique et initialisation du suivi de sprints.
 * **30/11/2026** — `docs/cahier_des_charges_safevision.md` : Finalisation du cahier des charges complet (spécifications fonctionnelles, contraintes RGPD/éco-conception, roadmap 4 mois).
@@ -60,7 +61,8 @@
 ## 4. Décisions Techniques (Log)
 
 ### Validées
-* **Agent Desktop en Python 3.13 (`agent/`) :** Choix validé (`mss`, `Pillow`, `NumPy`, `onnxruntime` avec `CoreMLExecutionProvider` + fallback `CPUExecutionProvider`, `nudenet`). Réactivation explicite du provider CoreML car `nudenet 3.4.2` commente l'argument `providers` en interne (~19–20 ms par frame).
+* **Agent Desktop en Python 3.13 (`agent/`) :** Choix validé (`mss`, `Pillow`, `NumPy`, `onnxruntime` avec `CoreMLExecutionProvider` + fallback `CPUExecutionProvider`).
+* **Transition vers un classifieur vision-langage ONNX (`MobileCLIP` / `CLIP`) pour l'US `1.1.2` :** Les tests réels ont montré que `NudeNet 320n` ne détecte ni les scènes suggestives/lingerie (type MYM/OnlyFans) ni la violence/gore/3D ; un encodeur image ONNX avec embeddings texte pré-calculés couvrira toutes les catégories en un seul passage local (< 50 ms) avec seuils configurables par tranche d'âge.
 * **IA 100 % Locale (ONNX Runtime / TFLite) :** Aucune image ni capture d'écran ne quitte la machine utilisateur (Privacy by Design / RGPD + réduction des coûts serveurs GPU).
 * **Éco-conception :** Boucle de capture bridée à 2–4 FPS avec mise en veille automatique sur inactivité OS.
 * **Architecture Monorepo :** Regroupement de `agent/` (client lourd), `apps/api` et `apps/web` dans un dépôt unique pour faciliter la cohérence des contrats JSON et le suivi Git.
@@ -75,11 +77,11 @@
 
 ## 5. Bugs connus & Dettes techniques
 
-* *Aucun bug enregistré pour le moment (phase d'initialisation).*
+* *`NudeNet 320n` insuffisant sur le contenu suggestif/lingerie, la violence et le gore : remplacement planifié dès l'US `1.1.2` par un encodeur vision-langage ONNX.*
 
 ---
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Tester `cd agent && source venv/bin/activate && python main.py` en live (vérifier CPU dans le Moniteur d'activité macOS + détection `[ALERTE]` sur image de test) puis fusionner `feat/us-1.1.1-local-onnx-capture` dans `main`.
-2. Démarrer l'implémentation de la **US 1.1.2** (catégorisation par seuils d'âge) ou de la **US 1.2.1** (overlay de floutage instantané) après choix du framework UI Desktop.
+1. Implémenter l'**US `1.1.2`** sur la branche `feat/us-1.1.2-content-categorization` : encodeur image ONNX (`MobileCLIP` / `CLIP`) + catégorisation `adult_explicit`, `adult_suggestive`, `violence`, `gore` calibrée par tranche d'âge (< 50 ms sur CoreML).
+2. Valider la détection sur les cas réels (écran sain, peinture/contenu suggestif, scènes violentes) puis passer à l'**US `1.2.1`** (overlay de floutage instantané).

@@ -14,7 +14,29 @@ if str(AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(AGENT_ROOT))
 
 from core.analyzer import UNSAFE_CLASSES, LocalAnalyzer  # noqa: E402
-from main import run_shield  # noqa: E402
+from main import capture_resized_rgb, run_shield  # noqa: E402
+
+
+class CapturePipelineUnitTests(unittest.TestCase):
+    """Verify in-RAM capture preserves aspect ratio and RGB channel order."""
+
+    def test_capture_resized_rgb_preserves_aspect_ratio_and_rgb_channels(self) -> None:
+        width, height = 1512, 982
+        # BGRA buffer representing pure red pixels (B=0, G=0, R=255, X=255)
+        bgra = bytes([0, 0, 255, 255]) * (width * height)
+
+        fake_grab = MagicMock()
+        fake_grab.size = (width, height)
+        fake_grab.bgra = bgra
+
+        fake_sct = MagicMock()
+        fake_sct.grab.return_value = fake_grab
+
+        frame = capture_resized_rgb(fake_sct, {"left": 0, "top": 0}, max_width=960)
+        self.assertEqual(frame.shape, (623, 960, 3))
+        self.assertEqual(frame.dtype, np.uint8)
+        # Pixel must remain RGB=(255, 0, 0) without BGR channel swap
+        self.assertEqual(tuple(frame[0, 0].tolist()), (255, 0, 0))
 
 
 class LocalAnalyzerUnitTests(unittest.TestCase):
