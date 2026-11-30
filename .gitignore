@@ -1,0 +1,90 @@
+# ==============================================================================
+# SafeVision — .gitignore
+# ==============================================================================
+
+# --- OS & Editors ---
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Secrets & Environment (OWASP / ANSSI) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/
+
+# --- Privacy by Design & Local AI Assets ---
+# Never track screen captures, raw visual test dumps, or heavy local AI models
+screenshots/
+captures/
+*.raw
+*.mp4
+*.mov
+*.avi
+*.mkv
+apps/agent/models/*.onnx
+apps/agent/models/*.tflite
+*.onnx
+*.tflite
+*.pt
+*.pth
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# --- Python (Agent / FastAPI) ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# --- Node.js / TypeScript / React (Web / NestJS) ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.next/
+out/
+coverage/
+*.tsbuildinfo
+
+# --- Rust / Tauri & Desktop Installers ---
+target/
+apps/agent/src-tauri/target/
+*.dmg
+*.exe
+*.msi
+*.AppImage
+*.deb
+
+# --- Docker & Logs ---
+*.log
+logs/
+docker-data/
+pgdata/
