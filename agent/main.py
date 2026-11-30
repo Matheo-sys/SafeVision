@@ -1,17 +1,22 @@
-"""SafeVision Core Shield — local 2 FPS screen capture & ONNX categorization loop."""
+"""SafeVision Core Shield — pluggable local ONNX capture & localized blur loop."""
 
 from __future__ import annotations
 
 import argparse
+import signal
+import sys
+import threading
 import time
 from typing import Any
 
 import mss
 import numpy as np
-from core.analyzer import AnalysisResult, LocalAnalyzer
+from core.base import AnalysisResult
 from core.classifier import AgeProfile
+from core.registry import create_analyzer, list_models
 from numpy.typing import NDArray
 from PIL import Image
+from shield.overlay import BlurPatch, LocalizedBlurOverlay, build_blurred_region_patch
 
 FPS: int = 2
 INTERVAL: float = 1.0 / FPS
@@ -35,23 +40,41 @@ def capture_resized_rgb(
     return np.ascontiguousarray(np.array(img, dtype=np.uint8))
 
 
+def _format_log_line(result: AnalysisResult, debug: bool) -> str:
+    """Format console status strictly with anonymized metadata (no visual data)."""
+    if result["is_unsafe"]:
+        region_count = len(result["regions"])
+        return (
+            f"[ALERTE:{result['model_name']}] Catégorie '{result['category']}' "
+            f"({result['inference_ms']} ms, {region_count} zone(s)) -> {result['alerts']}"
+        )
+    if debug:
+        return (
+            f"[OK:{result['model_name']}] Écran sain ({result['inference_ms']} ms) "
+            f"| scores={result['scores']}"
+        )
+    return f"[OK:{result['model_name']}] Écran sain ({result['inference_ms']} ms)"
+
+
 def run_shield(
+    model_name: str = "clip",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     fps: int = FPS,
     max_iterations: int | None = None,
     debug: bool = False,
 ) -> list[AnalysisResult]:
-    """Run the local capture and multi-category inference loop at 2-4 FPS."""
+    """Run headless console monitoring loop at 2-4 FPS (no blur overlay)."""
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
 
     interval = 1.0 / fps
-    print("Initialisation de SafeVision Core Shield (CLIP ONNX/CoreML)...")
-    analyzer = LocalAnalyzer(profile=profile)
+    print(f"Initialisation de SafeVision Core Shield (modèle={model_name})...")
+    analyzer = create_analyzer(model_name=model_name, profile=profile)
     providers = ", ".join(analyzer.active_providers)
+    profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
-        f"Bouclier actif ({providers}, {fps} FPS, profil={analyzer.classifier.profile.value}). "
-        "Appuie sur Ctrl+C pour arrêter.\n"
+        f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
+        f"profil={profile_value}). Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     results: list[AnalysisResult] = []
@@ -69,18 +92,7 @@ def run_shield(
                 results.append(result)
                 iteration += 1
 
-                if result["is_unsafe"]:
-                    print(
-                        f"[ALERTE] Catégorie '{result['category']}' détectée "
-                        f"({result['inference_ms']} ms) -> {result['alerts']}"
-                    )
-                elif debug:
-                    print(
-                        f"[OK] Écran sain ({result['inference_ms']} ms) "
-                        f"| scores={result['scores']}"
-                    )
-                else:
-                    print(f"[OK] Écran sain ({result['inference_ms']} ms)")
+                print(_format_log_line(result, debug=debug))
 
                 if max_iterations is not None and iteration >= max_iterations:
                     break
@@ -94,10 +106,140 @@ def run_shield(
     return results
 
 
+def run_shield_with_blur(
+    model_name: str = "clip",
+    profile: AgeProfile | str = AgeProfile.CHILD_7_10,
+    fps: int = FPS,
+    debug: bool = False,
+) -> None:
+    """Run the 2-4 FPS analyzer in a worker thread with localized PySide6 blur."""
+    if not 2 <= fps <= 4:
+        raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
+
+    from PySide6.QtCore import QObject, QThread, QTimer, Signal
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    overlay = LocalizedBlurOverlay(show_labels=True)
+
+    print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, floutage ciblé)...")
+    analyzer = create_analyzer(model_name=model_name, profile=profile)
+    providers = ", ".join(analyzer.active_providers)
+    profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
+    print(
+        f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
+        f"profil={profile_value}, floutage=zones ciblées). Appuie sur Ctrl+C pour arrêter.\n"
+    )
+
+    # Probe capture exclusion support once before starting the capture loop.
+    overlay.widget.show()
+    excluded = overlay.ensure_capture_exclusion()
+    overlay.widget.hide()
+
+    class _ShieldWorker(QObject):
+        patches_ready = Signal(object)
+        request_hide = Signal()
+        request_restore = Signal()
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._stop_event = threading.Event()
+            self._sync_event = threading.Event()
+
+        def stop(self) -> None:
+            self._stop_event.set()
+            self._sync_event.set()
+
+        def ack_ui(self) -> None:
+            self._sync_event.set()
+
+        def run(self) -> None:
+            interval = 1.0 / fps
+            with mss.MSS() as sct:
+                monitor = sct.monitors[1]
+                while not self._stop_event.is_set():
+                    loop_start = time.perf_counter()
+
+                    # On Linux (no native capture exclusion), briefly hide overlay before grab.
+                    if not excluded:
+                        self._sync_event.clear()
+                        self.request_hide.emit()
+                        self._sync_event.wait(timeout=0.1)
+
+                    frame_rgb = capture_resized_rgb(sct, monitor)
+
+                    if not excluded:
+                        self.request_restore.emit()
+
+                    result = analyzer.analyze_frame(frame_rgb)
+                    print(_format_log_line(result, debug=debug), flush=True)
+
+                    patches: list[BlurPatch] = (
+                        [
+                            build_blurred_region_patch(frame_rgb, region)
+                            for region in result["regions"]
+                        ]
+                        if result["is_unsafe"]
+                        else []
+                    )
+                    self.patches_ready.emit(patches)
+
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, interval - elapsed))
+
+    worker_thread = QThread()
+    worker = _ShieldWorker()
+    worker.moveToThread(worker_thread)
+
+    def _hide_for_capture() -> None:
+        if overlay.widget.isVisible():
+            overlay.widget.hide()
+            QApplication.processEvents()
+        worker.ack_ui()
+
+    def _restore_after_capture() -> None:
+        if overlay._patches and not overlay.widget.isVisible():
+            overlay.widget.show()
+
+    worker.patches_ready.connect(overlay.set_patches)
+    worker.request_hide.connect(_hide_for_capture)
+    worker.request_restore.connect(_restore_after_capture)
+    worker_thread.started.connect(worker.run)
+
+    # Allow Ctrl+C (SIGINT) to terminate the Qt event loop cleanly on all OSes.
+    def _handle_sigint(*_args: object) -> None:
+        print("\nArrêt de SafeVision.")
+        worker.stop()
+        overlay.clear()
+        app.quit()
+
+    signal.signal(signal.SIGINT, _handle_sigint)
+    sigint_timer = QTimer()
+    sigint_timer.start(200)
+    sigint_timer.timeout.connect(lambda: None)
+
+    worker_thread.start()
+    try:
+        app.exec()
+    finally:
+        worker.stop()
+        worker_thread.quit()
+        worker_thread.wait(2000)
+        overlay.clear()
+
+
 def main() -> None:
-    """CLI entry point for local SafeVision Core Shield testing."""
+    """CLI entry point for SafeVision Core Shield."""
+    available_models = list_models()
     parser = argparse.ArgumentParser(
-        description="SafeVision Core Shield (détection locale ONNX multi-catégories)"
+        description="SafeVision Core Shield — banc de test multi-modèles + floutage ciblé"
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        choices=available_models,
+        default="clip",
+        help=f"Modèle IA local à utiliser ({', '.join(available_models)} ; défaut: clip)",
     )
     parser.add_argument(
         "--profile",
@@ -107,12 +249,29 @@ def main() -> None:
         help="Profil d'âge / sensibilité (défaut: child_7_10)",
     )
     parser.add_argument(
+        "--blur",
+        action="store_true",
+        help="Activer le floutage ciblé (PySide6) uniquement sur les zones en alerte",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Afficher les scores par catégorie (métadonnées texte uniquement)",
     )
     args = parser.parse_args()
-    run_shield(profile=args.profile, debug=args.debug)
+
+    if args.blur:
+        run_shield_with_blur(
+            model_name=args.model,
+            profile=args.profile,
+            debug=args.debug,
+        )
+    else:
+        run_shield(
+            model_name=args.model,
+            profile=args.profile,
+            debug=args.debug,
+        )
 
 
 if __name__ == "__main__":

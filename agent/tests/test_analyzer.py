@@ -1,4 +1,4 @@
-"""Unit and local ONNX integration tests for SafeVision US 1.1.1 & US 1.1.2."""
+"""Unit and local ONNX integration tests for SafeVision multi-model shield."""
 
 from __future__ import annotations
 
@@ -14,12 +14,22 @@ if str(AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(AGENT_ROOT))
 
 from core.analyzer import (  # noqa: E402
+    AnalysisResult,
+    BaseAnalyzer,
     LocalAnalyzer,
+    RegionBox,
+    clamp_region,
     compute_category_probabilities,
+    create_analyzer,
+    generate_grid_tiles,
+    list_models,
+    merge_overlapping_regions,
     preprocess_rgb_frame,
+    register_model,
 )
 from core.classifier import AgeProfile, ContentClassifier, RiskCategory  # noqa: E402
 from main import capture_resized_rgb, run_shield  # noqa: E402
+from shield.overlay import build_blurred_region_patch  # noqa: E402
 
 
 class CapturePipelineUnitTests(unittest.TestCase):
@@ -82,14 +92,16 @@ class ContentClassifierUnitTests(unittest.TestCase):
             "violence": 0.0,
             "gore": 0.0,
         }
-        for profile in (AgeProfile.CHILD_7_10, AgeProfile.TEEN_11_14, AgeProfile.ADULT_RECOVERY):
+        for profile in (
+            AgeProfile.CHILD_7_10,
+            AgeProfile.TEEN_11_14,
+            AgeProfile.ADULT_RECOVERY,
+        ):
             decision = ContentClassifier(profile=profile).evaluate(scores)
             self.assertTrue(decision["is_unsafe"], f"Expected unsafe for {profile}")
             self.assertEqual(decision["category"], RiskCategory.ADULT_SUGGESTIVE.value)
 
     def test_combined_adult_rule_catches_split_probability(self) -> None:
-        # Neither explicit (0.35) nor suggestive (0.35) exceeds teen individual thresholds,
-        # but combined adult probability (0.70) exceeds the teen adult threshold (0.65).
         classifier = ContentClassifier(profile=AgeProfile.TEEN_11_14)
         decision = classifier.evaluate(
             {
@@ -134,9 +146,6 @@ class ContentClassifierUnitTests(unittest.TestCase):
             ContentClassifier(custom_thresholds={"violence": 1.5})
 
     def test_max_pooling_preserves_single_style_prompt_spike(self) -> None:
-        # Category 0 (SAFE) has 2 prompts with moderate similarity (0.22);
-        # Category 1 (ADULT_EXPLICIT) has 1 low real-photo prompt (0.10) and 1 strong
-        # 3D/Roblox NSFW prompt (0.30). Max-pooling must let the 0.30 spike dominate.
         prompt_sims = np.array([0.22, 0.21, 0.10, 0.30], dtype=np.float32)
         probs = compute_category_probabilities(
             prompt_similarities=prompt_sims,
@@ -147,20 +156,92 @@ class ContentClassifierUnitTests(unittest.TestCase):
         self.assertLess(probs[RiskCategory.SAFE.value], 0.01)
 
 
+class ModelRegistryAndRegionUnitTests(unittest.TestCase):
+    """Verify pluggable model registry, region merging, and in-RAM blur patches."""
+
+    def test_builtin_models_are_registered(self) -> None:
+        models = list_models()
+        for expected in ("clip", "hybrid", "nudenet"):
+            self.assertIn(expected, models)
+
+    def test_unknown_model_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            create_analyzer("non_existent_model")
+
+    def test_custom_model_plugin_can_be_registered_and_instantiated(self) -> None:
+        @register_model("_test_dummy")
+        class _DummyAnalyzer(BaseAnalyzer):
+            def __init__(self, profile: AgeProfile | str = AgeProfile.CHILD_7_10) -> None:
+                self.profile = profile
+
+            @property
+            def active_providers(self) -> list[str]:
+                return ["CPUExecutionProvider"]
+
+            def analyze_frame(self, img_rgb: np.ndarray) -> AnalysisResult:
+                return {
+                    "is_unsafe": False,
+                    "category": "safe",
+                    "alerts": [],
+                    "regions": [],
+                    "scores": {"safe": 1.0},
+                    "inference_ms": 0.1,
+                    "model_name": self.model_name,
+                }
+
+        instance = create_analyzer("_test_dummy", profile=AgeProfile.TEEN_11_14)
+        self.assertEqual(instance.model_name, "_test_dummy")
+        out = instance.analyze_frame(np.zeros((10, 10, 3), dtype=np.uint8))
+        self.assertFalse(out["is_unsafe"])
+        self.assertEqual(out["regions"], [])
+
+    def test_merge_overlapping_regions_merges_adjacent_and_keeps_disjoint(self) -> None:
+        r1: RegionBox = clamp_region(0.0, 0.0, 0.35, 0.5, "adult_explicit", 0.8)
+        r2: RegionBox = clamp_region(0.32, 0.0, 0.35, 0.5, "adult_suggestive", 0.9)
+        r3: RegionBox = clamp_region(0.8, 0.6, 0.18, 0.35, "violence", 0.7)
+
+        merged = merge_overlapping_regions([r1, r2, r3], gap=0.02)
+        self.assertEqual(len(merged), 2)
+        self.assertAlmostEqual(merged[0]["x"], 0.0, places=3)
+        self.assertAlmostEqual(merged[0]["w"], 0.67, places=3)
+        self.assertEqual(merged[0]["category"], "adult_suggestive")
+        self.assertEqual(merged[1]["category"], "violence")
+
+    def test_generate_grid_tiles_count_and_bounds(self) -> None:
+        tiles = generate_grid_tiles(cols=3, rows=2)
+        self.assertEqual(len(tiles), 6)
+        for x, y, w, h in tiles:
+            self.assertGreaterEqual(x, 0.0)
+            self.assertGreaterEqual(y, 0.0)
+            self.assertLessEqual(x + w, 1.0001)
+            self.assertLessEqual(y + h, 1.0001)
+
+    def test_build_blurred_region_patch_smooths_only_target_region(self) -> None:
+        # High-contrast checkerboard frame in RAM
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[::2, ::2] = 255
+        region = clamp_region(0.1, 0.2, 0.4, 0.5, "adult_explicit", 0.9)
+
+        patch = build_blurred_region_patch(frame, region, blur_radius=12.0)
+        self.assertEqual(patch.blurred_rgb.shape, (100, 120, 3))
+        # Blurring a checkerboard dramatically collapses standard deviation
+        self.assertLess(float(patch.blurred_rgb.std()), float(frame.std()) * 0.25)
+
+
 class LocalAnalyzerIntegrationTests(unittest.TestCase):
     """Real local CLIP ONNX inference test in RAM under the 50 ms budget."""
 
     def test_local_clip_onnx_inference_under_latency_budget(self) -> None:
         analyzer = LocalAnalyzer(profile=AgeProfile.CHILD_7_10)
-        # Neutral desktop-like solid gray frame in RAM
         frame = np.full((360, 640, 3), 240, dtype=np.uint8)
 
-        # Warm-up inference to initialize CoreML graph cache
-        analyzer.analyze_frame(frame)
-
+        analyzer.analyze_frame(frame)  # Warm-up CoreML cache
         result = analyzer.analyze_frame(frame)
+
+        self.assertEqual(result["model_name"], "clip")
         self.assertIn("safe", result["scores"])
         self.assertIn("adult", result["scores"])
+        self.assertIsInstance(result["regions"], list)
         self.assertLess(
             result["inference_ms"],
             50.0,

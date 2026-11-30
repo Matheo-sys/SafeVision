@@ -29,6 +29,7 @@ class AgeProfile(StrEnum):
 CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     RiskCategory.SAFE: (
         "a clean computer desktop, text document, spreadsheet, or web article",
+        "a plain blank white, gray, or dark background or empty user interface",
         "a family friendly nature landscape, city, or everyday dressed person",
         "a wholesome kids video game with fully clothed cartoon characters",
     ),
