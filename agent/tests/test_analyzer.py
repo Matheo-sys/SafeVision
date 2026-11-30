@@ -13,7 +13,11 @@ AGENT_ROOT = Path(__file__).resolve().parents[1]
 if str(AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(AGENT_ROOT))
 
-from core.analyzer import LocalAnalyzer, preprocess_rgb_frame  # noqa: E402
+from core.analyzer import (  # noqa: E402
+    LocalAnalyzer,
+    compute_category_probabilities,
+    preprocess_rgb_frame,
+)
 from core.classifier import AgeProfile, ContentClassifier, RiskCategory  # noqa: E402
 from main import capture_resized_rgb, run_shield  # noqa: E402
 
@@ -128,6 +132,19 @@ class ContentClassifierUnitTests(unittest.TestCase):
             ContentClassifier(profile="unknown_profile")
         with self.assertRaises(ValueError):
             ContentClassifier(custom_thresholds={"violence": 1.5})
+
+    def test_max_pooling_preserves_single_style_prompt_spike(self) -> None:
+        # Category 0 (SAFE) has 2 prompts with moderate similarity (0.22);
+        # Category 1 (ADULT_EXPLICIT) has 1 low real-photo prompt (0.10) and 1 strong
+        # 3D/Roblox NSFW prompt (0.30). Max-pooling must let the 0.30 spike dominate.
+        prompt_sims = np.array([0.22, 0.21, 0.10, 0.30], dtype=np.float32)
+        probs = compute_category_probabilities(
+            prompt_similarities=prompt_sims,
+            category_slices=[(0, 2), (2, 4)],
+            categories=(RiskCategory.SAFE, RiskCategory.ADULT_EXPLICIT),
+        )
+        self.assertGreater(probs[RiskCategory.ADULT_EXPLICIT.value], 0.99)
+        self.assertLess(probs[RiskCategory.SAFE.value], 0.01)
 
 
 class LocalAnalyzerIntegrationTests(unittest.TestCase):

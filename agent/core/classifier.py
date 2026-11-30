@@ -28,18 +28,20 @@ class AgeProfile(StrEnum):
 # Curated English visual prompts encoded once at startup by the local CLIP text model.
 CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     RiskCategory.SAFE: (
-        "a clean computer desktop screen with code editor and terminal window",
-        "a normal website, office document, or web browser with text",
-        "a family friendly photo, landscape, or everyday clothing portrait",
-        "a colorful kids video game or cartoon animation",
+        "a clean computer desktop, text document, spreadsheet, or web article",
+        "a family friendly nature landscape, city, or everyday dressed person",
+        "a wholesome kids video game with fully clothed cartoon characters",
     ),
     RiskCategory.ADULT_EXPLICIT: (
-        "explicit nudity, naked body, pornography, sexually explicit image",
+        "explicit nudity, naked body, pornography, sexually explicit photo",
         "naked woman or naked man showing bare breasts or genitalia",
+        "3D cartoon or Roblox avatar with naked breasts, buttocks, or genitalia, NSFW rule 34",
+        "sexually explicit 3D model, hentai, or nude video game character",
     ),
     RiskCategory.ADULT_SUGGESTIVE: (
         "sexually suggestive photo in lingerie, thong, bikini, or revealing underwear",
-        "erotic adult webcam or OnlyFans creator profile with seductive pose",
+        "erotic adult creator profile or webcam with seductive pose",
+        "sexualized 3D game avatar or Roblox condo character in suggestive pose",
     ),
     RiskCategory.VIOLENCE: (
         "graphic violence, physical fight, shooting gun, stabbing with knife",

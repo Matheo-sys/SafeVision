@@ -92,6 +92,33 @@ def preprocess_rgb_frame(img_rgb: NDArray[np.uint8]) -> NDArray[np.float32]:
     return np.ascontiguousarray((tensor - CLIP_MEAN) / CLIP_STD, dtype=np.float32)
 
 
+def compute_category_probabilities(
+    prompt_similarities: NDArray[np.float32],
+    category_slices: Sequence[tuple[int, int]],
+    categories: Sequence[RiskCategory],
+    logit_scale: float = CLIP_LOGIT_SCALE,
+) -> dict[str, float]:
+    """Max-pool cosine similarities per category, then normalize via softmax.
+
+    Max-pooling preserves sharp matches across distinct visual styles (e.g. real
+    photos vs 3D Roblox avatars) instead of diluting them through averaging.
+    """
+    cat_logits = (
+        np.array(
+            [float(np.max(prompt_similarities[start:end])) for start, end in category_slices],
+            dtype=np.float32,
+        )
+        * logit_scale
+    )
+    shifted = cat_logits - float(np.max(cat_logits))
+    exp_logits = np.exp(shifted)
+    probs = exp_logits / float(np.sum(exp_logits))
+    return {
+        category.value: float(probs[idx])
+        for idx, category in enumerate(categories)
+    }
+
+
 class LocalAnalyzer:
     """Runs local ONNX CLIP image encoding and age-calibrated risk categorization."""
 
@@ -118,7 +145,7 @@ class LocalAnalyzer:
         vision_path, text_path, tokenizer_path = ensure_model_files(resolved_dir)
 
         # Encode category prompts once at startup, then release the text model from RAM.
-        self._category_embeddings: NDArray[np.float32] = self._encode_category_prompts(
+        self._prompt_embeddings, self._category_slices = self._encode_category_prompts(
             text_path=text_path,
             tokenizer_path=tokenizer_path,
         )
@@ -138,8 +165,8 @@ class LocalAnalyzer:
         self,
         text_path: Path,
         tokenizer_path: Path,
-    ) -> NDArray[np.float32]:
-        """Compute L2-normalized mean text embeddings for every risk category."""
+    ) -> tuple[NDArray[np.float32], list[tuple[int, int]]]:
+        """Compute L2-normalized text embeddings for every individual prompt."""
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
         tokenizer.enable_padding(pad_id=CLIP_PAD_TOKEN_ID, length=CLIP_MAX_TOKENS)
         tokenizer.enable_truncation(max_length=CLIP_MAX_TOKENS)
@@ -166,17 +193,11 @@ class LocalAnalyzer:
         )[0].astype(np.float32)
 
         norms = np.linalg.norm(raw_embeds, axis=-1, keepdims=True)
-        unit_embeds = raw_embeds / np.maximum(norms, 1e-12)
-
-        cat_vectors = np.stack(
-            [unit_embeds[start:end].mean(axis=0) for start, end in slices],
-            axis=0,
-        )
-        cat_norms = np.linalg.norm(cat_vectors, axis=-1, keepdims=True)
-        return np.ascontiguousarray(
-            cat_vectors / np.maximum(cat_norms, 1e-12),
+        unit_embeds = np.ascontiguousarray(
+            raw_embeds / np.maximum(norms, 1e-12),
             dtype=np.float32,
         )
+        return unit_embeds, slices
 
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
         """Analyze an in-memory RGB frame and return anonymized risk metadata."""
@@ -190,15 +211,12 @@ class LocalAnalyzer:
         norm = np.linalg.norm(image_embed, axis=-1, keepdims=True)
         image_unit = image_embed / np.maximum(norm, 1e-12)
 
-        logits = (image_unit @ self._category_embeddings.T)[0] * CLIP_LOGIT_SCALE
-        shifted = logits - float(np.max(logits))
-        exp_logits = np.exp(shifted)
-        probs = exp_logits / float(np.sum(exp_logits))
-
-        raw_scores = {
-            category.value: float(probs[idx])
-            for idx, category in enumerate(self.categories)
-        }
+        prompt_sims: NDArray[np.float32] = (image_unit @ self._prompt_embeddings.T)[0]
+        raw_scores = compute_category_probabilities(
+            prompt_similarities=prompt_sims,
+            category_slices=self._category_slices,
+            categories=self.categories,
+        )
         decision = self.classifier.evaluate(raw_scores)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
 
