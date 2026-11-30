@@ -139,6 +139,93 @@ def generate_grid_tiles(
     return tiles
 
 
+def _merge_aligned_regions(regions: Sequence[RegionBox]) -> list[RegionBox]:
+    """Merge only exact edge-aligned adjacent tiles (never inflate L-shapes/diagonals)."""
+    boxes = [dict(r) for r in regions]
+    eps = 0.005
+    merged = True
+    while merged:
+        merged = False
+        result: list[dict[str, object]] = []
+        used = [False] * len(boxes)
+
+        for i in range(len(boxes)):
+            if used[i]:
+                continue
+            cur = boxes[i]
+            used[i] = True
+            ax, ay, aw, ah = float(cur["x"]), float(cur["y"]), float(cur["w"]), float(cur["h"])
+            best_score = float(cur["score"])
+            best_cat = str(cur["category"])
+
+            for j in range(i + 1, len(boxes)):
+                if used[j]:
+                    continue
+                o = boxes[j]
+                bx, by, bw, bh = float(o["x"]), float(o["y"]), float(o["w"]), float(o["h"])
+
+                # Same row, horizontally touching
+                same_row = abs(ay - by) <= eps and abs(ah - bh) <= eps
+                touch_h = abs((ax + aw) - bx) <= eps or abs((bx + bw) - ax) <= eps
+
+                # Same column, vertically touching
+                same_col = abs(ax - bx) <= eps and abs(aw - bw) <= eps
+                touch_v = abs((ay + ah) - by) <= eps or abs((by + bh) - ay) <= eps
+
+                if (same_row and touch_h) or (same_col and touch_v):
+                    nx1 = min(ax, bx)
+                    ny1 = min(ay, by)
+                    nx2 = max(ax + aw, bx + bw)
+                    ny2 = max(ay + ah, by + bh)
+                    ax, ay, aw, ah = nx1, ny1, nx2 - nx1, ny2 - ny1
+                    if float(o["score"]) > best_score:
+                        best_score = float(o["score"])
+                        best_cat = str(o["category"])
+                    used[j] = True
+                    merged = True
+
+            result.append(
+                {
+                    "x": round(ax, 4),
+                    "y": round(ay, 4),
+                    "w": round(aw, 4),
+                    "h": round(ah, 4),
+                    "category": best_cat,
+                    "score": round(best_score, 3),
+                }
+            )
+        boxes = result
+
+    return [
+        {
+            "x": float(b["x"]),
+            "y": float(b["y"]),
+            "w": float(b["w"]),
+            "h": float(b["h"]),
+            "category": str(b["category"]),
+            "score": float(b["score"]),
+        }
+        for b in boxes
+    ]
+
+
+def _subdivide_box(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+) -> list[tuple[float, float, float, float]]:
+    """Split a normalized box into four equal 2x2 sub-tiles."""
+    hw = w / 2.0
+    hh = h / 2.0
+    return [
+        (x, y, hw, hh),
+        (x + hw, y, hw, hh),
+        (x, y + hh, hw, hh),
+        (x + hw, y + hh, hw, hh),
+    ]
+
+
 @register_model("clip")
 class ClipOnnxAnalyzer(BaseAnalyzer):
     """CLIP ViT-B/32 ONNX analyzer with localized tile scoring on alert."""
@@ -247,67 +334,96 @@ class ClipOnnxAnalyzer(BaseAnalyzer):
             for idx in range(all_sims.shape[0])
         ]
 
-    def localize_regions(self, img_rgb: NDArray[np.uint8]) -> list[RegionBox]:
-        """Locate only the unsafe tile(s) of a frame in one batched CLIP pass."""
+    def _evaluate_boxes(
+        self,
+        img_rgb: NDArray[np.uint8],
+        boxes: Sequence[tuple[float, float, float, float]],
+    ) -> list[tuple[tuple[float, float, float, float], dict[str, object]]]:
+        """Crop and score a batch of normalized boxes in one ONNX vision pass."""
         height, width = img_rgb.shape[:2]
-        cols, rows = self.grid_size
-        tiles = generate_grid_tiles(cols=cols, rows=rows)
-
         tensors: list[NDArray[np.float32]] = []
-        for tx, ty, tw, th in tiles:
+        for tx, ty, tw, th in boxes:
             x1 = int(round(tx * width))
             y1 = int(round(ty * height))
             x2 = max(x1 + 1, int(round((tx + tw) * width)))
             y2 = max(y1 + 1, int(round((ty + th) * height)))
-            crop = img_rgb[y1:y2, x1:x2]
-            tensors.append(preprocess_rgb_frame(crop))
+            tensors.append(preprocess_rgb_frame(img_rgb[y1:y2, x1:x2]))
 
         batch = np.concatenate(tensors, axis=0)
-        tile_scores_list = self._score_batch(batch)
+        scores_list = self._score_batch(batch)
+        return [
+            (box, dict(self.classifier.evaluate(raw_scores)))
+            for box, raw_scores in zip(boxes, scores_list)
+        ]
 
+    @staticmethod
+    def _max_risk_score(decision: Mapping[str, object]) -> float:
+        scores = decision["scores"]
+        assert isinstance(scores, Mapping)
+        return max(
+            float(scores.get("adult", 0.0)),
+            float(scores.get("violence", 0.0)),
+            float(scores.get("gore", 0.0)),
+        )
+
+    def localize_regions(self, img_rgb: NDArray[np.uint8]) -> list[RegionBox]:
+        """Locate only the unsafe sub-regions via a 2-stage 2x2 -> 4x4 quadtree."""
+        # Stage 1: coarse 2x2 quadrants to discard safe halves (e.g. terminal/code).
+        quadrants = _subdivide_box(0.0, 0.0, 1.0, 1.0)
+        stage1 = self._evaluate_boxes(img_rgb, quadrants)
+
+        # Refine any quadrant that is unsafe or shows >= 0.30 risk (catches images near edges).
+        suspect = [
+            (box, dec)
+            for box, dec in stage1
+            if bool(dec["is_unsafe"]) or self._max_risk_score(dec) >= 0.30
+        ]
+        if not suspect:
+            suspect = [max(stage1, key=lambda item: self._max_risk_score(item[1]))]
+
+        suspect.sort(key=lambda item: self._max_risk_score(item[1]), reverse=True)
+
+        # Stage 2: zoom into up to 2 suspect quadrants (8 fine 25%x25% sub-tiles max).
+        sub_boxes: list[tuple[float, float, float, float]] = []
+        for (qx, qy, qw, qh), _ in suspect[:2]:
+            sub_boxes.extend(_subdivide_box(qx, qy, qw, qh))
+
+        stage2 = self._evaluate_boxes(img_rgb, sub_boxes)
         unsafe_regions: list[RegionBox] = []
-        best_fallback: tuple[float, RegionBox] | None = None
-
-        for (tx, ty, tw, th), raw_scores in zip(tiles, tile_scores_list):
-            decision = self.classifier.evaluate(raw_scores)
-            non_safe_score = max(
-                decision["scores"]["adult"],
-                decision["scores"]["violence"],
-                decision["scores"]["gore"],
-            )
-            if decision["is_unsafe"]:
-                top_score = decision["alerts"][0]["score"]
+        for (tx, ty, tw, th), dec in stage2:
+            if bool(dec["is_unsafe"]):
+                alerts = dec["alerts"]
+                assert isinstance(alerts, list)
+                top_score = float(alerts[0]["score"])
                 unsafe_regions.append(
                     clamp_region(
                         tx,
                         ty,
                         tw,
                         th,
-                        category=decision["category"],
+                        category=str(dec["category"]),
                         score=top_score,
                     )
                 )
-            elif best_fallback is None or non_safe_score > best_fallback[0]:
-                best_fallback = (
-                    non_safe_score,
-                    clamp_region(
-                        tx,
-                        ty,
-                        tw,
-                        th,
-                        category="adult"
-                        if decision["scores"]["adult"] >= non_safe_score
-                        else RiskCategory.VIOLENCE.value,
-                        score=non_safe_score,
-                    ),
-                )
 
         if unsafe_regions:
-            return merge_overlapping_regions(unsafe_regions, gap=0.02)
+            return _merge_aligned_regions(unsafe_regions)
 
-        # If whole frame triggered but no single tile crossed threshold alone,
-        # blur only the highest-risk tile rather than obscuring the full screen.
-        return [best_fallback[1]] if best_fallback is not None else []
+        # Fallback: blur only the single highest-risk fine sub-tile.
+        best_box, best_dec = max(stage2, key=lambda item: self._max_risk_score(item[1]))
+        bx, by, bw, bh = best_box
+        return [
+            clamp_region(
+                bx,
+                by,
+                bw,
+                bh,
+                category=str(best_dec["category"])
+                if best_dec["category"] != RiskCategory.SAFE.value
+                else "adult",
+                score=self._max_risk_score(best_dec),
+            )
+        ]
 
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
         """Analyze an in-memory RGB frame and localize unsafe zones only on alert."""

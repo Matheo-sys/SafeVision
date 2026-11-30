@@ -84,6 +84,12 @@ def apply_capture_exclusion(win_id: int, platform_name: str = "") -> bool:
             msg_send_ulong = ctypes.CFUNCTYPE(
                 None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
             )(("objc_msgSend", libobjc))
+            msg_send_long = ctypes.CFUNCTYPE(
+                None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long
+            )(("objc_msgSend", libobjc))
+            msg_send_bool = ctypes.CFUNCTYPE(
+                None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool
+            )(("objc_msgSend", libobjc))
 
             ns_view = ctypes.c_void_p(win_id)
             ns_window = msg_send_ptr(ns_view, sel_register(b"window"))
@@ -91,8 +97,17 @@ def apply_capture_exclusion(win_id: int, platform_name: str = "") -> bool:
                 return False
 
             # NSWindowSharingNone (0) hides the overlay from mss/CGWindowListCreateImage
-            # while keeping it visible on screen.
+            # while keeping it visible to the user's eyes.
             msg_send_ulong(ns_window, sel_register(b"setSharingType:"), 0)
+
+            # Keep visible even when Safari/Chrome/Roblox/Terminal is the active app.
+            msg_send_bool(ns_window, sel_register(b"setHidesOnDeactivate:"), False)
+
+            # Native click-through so scrolling/clicking works seamlessly under blurred areas.
+            msg_send_bool(ns_window, sel_register(b"setIgnoresMouseEvents:"), True)
+
+            # Float above normal & fullscreen windows (NSStatusWindowLevel = 25).
+            msg_send_long(ns_window, sel_register(b"setLevel:"), 25)
 
             # Allow overlay above fullscreen apps & across Spaces (CanJoinAllSpaces | FullScreenAuxiliary).
             behavior = (1 << 0) | (1 << 8)
@@ -112,7 +127,7 @@ class LocalizedBlurOverlay:
     """Transparent click-through PySide6 overlay blurring only alert regions."""
 
     def __init__(self, show_labels: bool = True) -> None:
-        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtCore import QRectF, Qt, Slot
         from PySide6.QtGui import (
             QColor,
             QFont,
@@ -135,10 +150,13 @@ class LocalizedBlurOverlay:
                 flags = (
                     Qt.WindowType.FramelessWindowHint
                     | Qt.WindowType.WindowStaysOnTopHint
-                    | Qt.WindowType.Tool
                     | Qt.WindowType.WindowTransparentForInput
                     | Qt.WindowType.WindowDoesNotAcceptFocus
                 )
+                # Qt.WindowType.Tool hides the taskbar entry on Windows/Linux, but on
+                # macOS it creates an NSPanel that auto-hides whenever another app has focus.
+                if sys.platform != "darwin":
+                    flags |= Qt.WindowType.Tool
                 self.setWindowFlags(flags)
                 self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
                 self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -147,6 +165,26 @@ class LocalizedBlurOverlay:
                 screen = QApplication.primaryScreen()
                 if screen is not None:
                     self.setGeometry(screen.geometry())
+
+            @Slot(object)
+            def apply_patches(self, patches: Sequence[BlurPatch]) -> None:
+                """Main-thread Qt slot updating blurred screen regions safely."""
+                outer.set_patches(patches)
+
+            @Slot(object)
+            def hide_for_capture(self, ack_callback: object) -> None:
+                """Main-thread Qt slot hiding the overlay briefly on Linux X11."""
+                if self.isVisible():
+                    self.hide()
+                    QApplication.processEvents()
+                if callable(ack_callback):
+                    ack_callback()
+
+            @Slot()
+            def restore_after_capture(self) -> None:
+                """Main-thread Qt slot restoring the overlay after capture."""
+                if outer._patches and not self.isVisible():
+                    self.show()
 
             def paintEvent(self, event: object) -> None:  # noqa: N802
                 if not outer._patches:
@@ -195,9 +233,9 @@ class LocalizedBlurOverlay:
         self._QImage = QImage
         self.widget = _OverlayWidget()
 
-    def ensure_capture_exclusion(self) -> bool:
-        """Apply native OS capture exclusion once the window handle exists."""
-        if not self.capture_excluded:
+    def ensure_capture_exclusion(self, force: bool = False) -> bool:
+        """Apply native OS capture exclusion and floating window attributes."""
+        if force or not self.capture_excluded:
             from PySide6.QtGui import QGuiApplication
 
             platform_name = QGuiApplication.platformName()
@@ -227,7 +265,8 @@ class LocalizedBlurOverlay:
         if self._patches:
             if not self.widget.isVisible():
                 self.widget.show()
-                self.ensure_capture_exclusion()
+                self.ensure_capture_exclusion(force=True)
+                self.widget.raise_()
             self.widget.update()
         else:
             if self.widget.isVisible():

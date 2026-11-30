@@ -116,7 +116,7 @@ def run_shield_with_blur(
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
 
-    from PySide6.QtCore import QObject, QThread, QTimer, Signal
+    from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication(sys.argv)
@@ -138,7 +138,7 @@ def run_shield_with_blur(
 
     class _ShieldWorker(QObject):
         patches_ready = Signal(object)
-        request_hide = Signal()
+        request_hide = Signal(object)
         request_restore = Signal()
 
         def __init__(self) -> None:
@@ -163,7 +163,7 @@ def run_shield_with_blur(
                     # On Linux (no native capture exclusion), briefly hide overlay before grab.
                     if not excluded:
                         self._sync_event.clear()
-                        self.request_hide.emit()
+                        self.request_hide.emit(self.ack_ui)
                         self._sync_event.wait(timeout=0.1)
 
                     frame_rgb = capture_resized_rgb(sct, monitor)
@@ -191,19 +191,19 @@ def run_shield_with_blur(
     worker = _ShieldWorker()
     worker.moveToThread(worker_thread)
 
-    def _hide_for_capture() -> None:
-        if overlay.widget.isVisible():
-            overlay.widget.hide()
-            QApplication.processEvents()
-        worker.ack_ui()
-
-    def _restore_after_capture() -> None:
-        if overlay._patches and not overlay.widget.isVisible():
-            overlay.widget.show()
-
-    worker.patches_ready.connect(overlay.set_patches)
-    worker.request_hide.connect(_hide_for_capture)
-    worker.request_restore.connect(_restore_after_capture)
+    # QueuedConnection guarantees all QWidget/AppKit updates execute on the main GUI thread.
+    worker.patches_ready.connect(
+        overlay.widget.apply_patches,
+        Qt.ConnectionType.QueuedConnection,
+    )
+    worker.request_hide.connect(
+        overlay.widget.hide_for_capture,
+        Qt.ConnectionType.QueuedConnection,
+    )
+    worker.request_restore.connect(
+        overlay.widget.restore_after_capture,
+        Qt.ConnectionType.QueuedConnection,
+    )
     worker_thread.started.connect(worker.run)
 
     # Allow Ctrl+C (SIGINT) to terminate the Qt event loop cleanly on all OSes.
