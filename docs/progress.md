@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **30/11/2026** — `agent/core/models/`, `agent/main.py`, `docs/decisions.md` : Retrait du plugin expérimental `shieldgemma2` (trop lourd : 46 s de chargement, > 32 s/frame — documenté en `ADR-007`), ajout d'un garde-fou `try/except` dans le worker `QThread` de `main.py`, et retour sur la pile légère ONNX (`clip`, `nudenet`, `hybrid`) pour phase de fine-tuning.
 * **30/11/2026** — `docs/decisions.md`, `GEMINI.md`, `docs/progress.md`, `docs/architecture.md`, `.agents/skills/safevision-git/SKILL.md` : Création du journal des décisions (`ADR-001` à `ADR-006`) et ajout de la règle de mise à jour systématique dans tous les fichiers de cadrage.
 * **30/11/2026** — `agent/core/models/shieldgemma2.py`, `agent/core/models/__init__.py`, `agent/tests/test_analyzer.py` : Ajout du plugin **Google ShieldGemma 2 (4B)** (`--model shieldgemma2`, imports lazy `torch`/`transformers`, support cross-platform CUDA/MPS/CPU, policies `sexual` + `suggestive` + `violence` + `dangerous` calibrées par âge).
 * **30/11/2026** — `agent/core/{base,registry,models/*}.py`, `agent/shield/overlay.py`, `agent/main.py`, `GEMINI.md` : Mise en place d'une architecture pluggable multi-modèles (`--model clip|nudenet|hybrid`, ajout de nouveaux modèles via `@register_model`), verrouillage de **PySide6 (Qt 6)** pour Win/Mac/Linux, et floutage gaussien ciblé **uniquement sur les zones en alerte** (`--blur`, click-through, anti-scintillement natif Win/Mac + fallback Linux).

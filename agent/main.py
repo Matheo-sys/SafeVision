@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from typing import Any
 
 import mss
@@ -171,7 +172,13 @@ def run_shield_with_blur(
                     if not excluded:
                         self.request_restore.emit()
 
-                    result = analyzer.analyze_frame(frame_rgb)
+                    try:
+                        result = analyzer.analyze_frame(frame_rgb)
+                    except Exception:
+                        traceback.print_exc()
+                        self._stop_event.wait(interval)
+                        continue
+
                     print(_format_log_line(result, debug=debug), flush=True)
 
                     patches: list[BlurPatch] = (

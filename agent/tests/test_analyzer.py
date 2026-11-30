@@ -161,33 +161,8 @@ class ModelRegistryAndRegionUnitTests(unittest.TestCase):
 
     def test_builtin_models_are_registered(self) -> None:
         models = list_models()
-        for expected in ("clip", "hybrid", "nudenet", "shieldgemma2"):
+        for expected in ("clip", "hybrid", "nudenet"):
             self.assertIn(expected, models)
-
-    def test_shieldgemma2_scoring_and_age_profiles(self) -> None:
-        from core.models.shieldgemma2 import evaluate_shieldgemma_scores
-
-        # Suggestive + explicit safe screen -> safe
-        is_unsafe, category, alerts, scores = evaluate_shieldgemma_scores(
-            {"sexual": 0.02, "suggestive": 0.05, "violence": 0.01, "dangerous": 0.01},
-            AgeProfile.CHILD_7_10,
-        )
-        self.assertFalse(is_unsafe)
-        self.assertEqual(category, RiskCategory.SAFE.value)
-        self.assertEqual(alerts, [])
-        self.assertGreater(scores["safe"], 0.9)
-
-        # Moderate violence blocked for child_7_10, allowed for adult_recovery
-        violence_probs = {"sexual": 0.01, "suggestive": 0.02, "violence": 0.55, "dangerous": 0.05}
-        child_unsafe, child_cat, _, _ = evaluate_shieldgemma_scores(
-            violence_probs, AgeProfile.CHILD_7_10
-        )
-        adult_unsafe, _, _, _ = evaluate_shieldgemma_scores(
-            violence_probs, AgeProfile.ADULT_RECOVERY
-        )
-        self.assertTrue(child_unsafe)
-        self.assertEqual(child_cat, RiskCategory.VIOLENCE.value)
-        self.assertFalse(adult_unsafe)
 
     def test_unknown_model_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):

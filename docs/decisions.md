@@ -111,7 +111,7 @@
 
 ## ADR-006 — Intégration de `Google ShieldGemma 2 (4B)` en plugin lazy (`--model shieldgemma2`)
 - **Date :** 30/11/2026
-- **Statut :** En expérimentation (banc de test)
+- **Statut :** Abandonnée (remplacée par ADR-007)
 - **Périmètre :** `agent`
 - **Contexte :** Tester la précision de référence du classifieur de sécurité d'image **Google ShieldGemma 2 (4B)** (`google/shieldgemma-2-4b-it`) sur nos cas réels (Roblox NSFW, MYM, violence/gore) sans impacter les performances ni la mémoire des modèles ONNX légers.
 - **Options étudiées :**
@@ -120,3 +120,20 @@
 - **Décision retenue :** Création de [`agent/core/models/shieldgemma2.py`](../agent/core/models/shieldgemma2.py) (`@register_model("shieldgemma2")`) avec imports `torch`/`transformers` strictement lazy, sélection automatique du device (`cuda` → `mps` → `cpu`), évaluation des policies natives (`sexual`, `violence`, `dangerous`) + policy custom `suggestive` (lingerie / 3D Roblox NSFW), et localisation `2×2` sur la policy déclenchée. Accès sécurisé via licence Hugging Face + `hf auth login` (aucun token en dur).
 - **Justification & mesures :** Permet de benchmarker immédiatement la précision Google en 1 commande (`python main.py --model shieldgemma2 --blur --debug`) tout en gardant `torch` totalement absent de la RAM lorsque `--model clip|nudenet|hybrid` sont utilisés. Ouvre la voie à une future architecture 2 étages (CLIP rapide en continu + juge lourd en cas de doute).
 - **Conséquences & compromis :** Modèle *gated* de ~8,5 Go en `bfloat16` (nécessite 16 Go RAM et compte HF) et latence estimée 0,4–1,5 s/frame — destiné à l'évaluation comparative et à un éventuel rôle de second niveau plutôt qu'au 2 FPS continu bas niveau.
+
+---
+
+## ADR-007 — Rejet de `ShieldGemma 2 (4B)` et stratégie de fine-tuning sur architecture légère ONNX
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Suite au test réel de `google/shieldgemma-2-4b-it` (ADR-006), la consommation mémoire et les temps de chargement/inférence se sont révélés incompatibles avec les invariants éco-conception et performances de SafeVision (`< 50 ms`, `< 5 % CPU`, machines familiales grand public).
+- **Options étudiées :**
+  1. Conserver `ShieldGemma 2 (4B)` via PyTorch/MPS ou quantification 4-bit : reste massif (~2,5 à 8,6 Go), lent en temps réel, et impose PyTorch + accès *gated* Hugging Face.
+  2. Retirer le plugin `shieldgemma2`, rester sur la pile légère **ONNX Runtime (`clip`, `nudenet`, `hybrid`)** et concentrer l'effort sur le **fine-tuning / spécialisation légère** (tête de classification sur embeddings CLIP, backbones ONNX légers type SigLIP/MobileCLIP, ou détecteur léger type YOLOv8n/v11n ONNX).
+- **Décision retenue :** Retrait du plugin `agent/core/models/shieldgemma2.py` pour garder la base de code propre et légère ; ajout d'un garde-fou `try/except` avec `traceback.print_exc()` dans `_ShieldWorker.run()` (`agent/main.py`) afin qu'aucune erreur de modèle ne puisse échouer silencieusement dans un `QThread` ; poursuite de l'optimisation de précision par fine-tuning léger sur la pile ONNX `< 50 ms`.
+- **Justification & mesures :**
+  - Mesures locales sur `google/shieldgemma-2-4b-it` : entrées `4 × 3 × 896 × 896` (`float32`), **46 s** de chargement des 883 tenseurs, et **> 32 s par frame** avec saturation des 16 Go de RAM.
+  - À titre de comparaison, `CLIP ViT-B/32 ONNX` (`176 Mo` FP16) démarre en `< 1 s` et tourne en **~26–35 ms** sur CoreML.
+- **Conséquences & compromis :** On renonce à un VLM 4B généraliste au profit de modèles spécialisés compacts compatibles OTA (US `5.3.1`) et exécutables sur n'importe quel PC/Mac/Linux familial.
+
