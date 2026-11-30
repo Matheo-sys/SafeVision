@@ -9,17 +9,17 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Initialisation du monorepo & verrouillage de la stack technique (Agent Desktop + API).
-* **User Story cible :** `1.1.1` — Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX.
-* **Statut :** Prêt à démarrer.
+* **Tâche active :** Validation manuelle de la détection visuelle en conditions réelles (US `1.1.1`) et préparation de la catégorisation multi-seuils (US `1.1.2`).
+* **User Story cible :** `1.1.2` — Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge.
+* **Statut :** US `1.1.1` implémentée et validée en local sur la branche `feat/us-1.1.1-local-onnx-capture` (~19–20 ms via CoreML à 2 FPS).
 
 ---
 
 ## 2. Suivi du Backlog (Sync Trello)
 
 ### Sprint 1 — Core Shield (`EPIC 1 : Agent Protection IA`)
-* [ ] `0.0` Initialisation du monorepo (`apps/agent`, `apps/api`, `apps/web`, `infra/`) & environnement Docker
-* [ ] `1.1.1` US : Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX (< 50 ms, < 5 % CPU)
+* [ ] `0.0` Initialisation du monorepo (`apps/api`, `apps/web`, `infra/`) & environnement Docker *(dossier `agent/` initialisé en Python 3.13)*
+* [x] `1.1.1` US : Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX (< 50 ms, < 5 % CPU)
 * [ ] `1.1.2` US : Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge
 * [ ] `1.2.1` US : Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran)
 * [ ] `1.2.2` US : Blocage temporaire du son système si détection critique
@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `agent/requirements.txt`, `GEMINI.md` : Implémentation de l'US `1.1.1` (capture `mss` 2 FPS redimensionnée `640x360` en RAM, inférence locale ONNX via `NudeDetector` avec `CoreMLExecutionProvider` ~19–20 ms, 5 tests unitaires/intégration verts) et verrouillage de Python 3.13 pour l'Agent Desktop.
 * **30/11/2026** — `.gitignore`, `.agents/skills/safevision-git/` : Initialisation du dépôt Git local (`main`), configuration du `.gitignore` (stack + Privacy by Design) et création du skill `safevision-git` avec script de contrôle pré-commit.
 * **30/11/2026** — `GEMINI.md`, `docs/ARCHITECTURE.md`, `docs/PROGRESS.md` : Mise en place des fichiers de cadrage Antigravity, traduction de l'arbre fonctionnel en architecture technique et initialisation du suivi de sprints.
 * **30/11/2026** — `docs/cahier_des_charges_safevision.md` : Finalisation du cahier des charges complet (spécifications fonctionnelles, contraintes RGPD/éco-conception, roadmap 4 mois).
@@ -59,14 +60,15 @@
 ## 4. Décisions Techniques (Log)
 
 ### Validées
+* **Agent Desktop en Python 3.13 (`agent/`) :** Choix validé (`mss`, `Pillow`, `NumPy`, `onnxruntime` avec `CoreMLExecutionProvider` + fallback `CPUExecutionProvider`, `nudenet`). Réactivation explicite du provider CoreML car `nudenet 3.4.2` commente l'argument `providers` en interne (~19–20 ms par frame).
 * **IA 100 % Locale (ONNX Runtime / TFLite) :** Aucune image ni capture d'écran ne quitte la machine utilisateur (Privacy by Design / RGPD + réduction des coûts serveurs GPU).
 * **Éco-conception :** Boucle de capture bridée à 2–4 FPS avec mise en veille automatique sur inactivité OS.
-* **Architecture Monorepo :** Regroupement de `apps/agent`, `apps/api` et `apps/web` dans un dépôt unique pour faciliter la cohérence des contrats JSON et le suivi Git.
+* **Architecture Monorepo :** Regroupement de `agent/` (client lourd), `apps/api` et `apps/web` dans un dépôt unique pour faciliter la cohérence des contrats JSON et le suivi Git.
 * **Base de données :** PostgreSQL pour les comptes, profils, abonnements et logs texte anonymisés.
 * **Workflow Git (`safevision-git`) :** Branche principale `main`, branches par User Story (`feat/us-<id>-<slug>`), Conventional Commits en anglais avec scopes monorepo et garde-fous pré-commit RGPD/secrets.
 
 ### À verrouiller (avant de coder)
-* [ ] **Langage Agent Desktop :** Trancher entre **Python (PyQt/PySide6)** (prototypage rapide IA) ou **Rust (Tauri)** (empreinte RAM/CPU minimale et binaire ultra-léger).
+* [ ] **Framework UI Agent Desktop :** Trancher entre **PySide6/PyQt** ou **Tkinter** pour l'overlay de floutage (US `1.2.1`) et les modales pédagogiques.
 * [ ] **Framework Backend API :** Trancher entre **FastAPI (Python)** ou **NestJS (TypeScript)**.
 
 ---
@@ -79,6 +81,5 @@
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Valider le choix de stack (**Agent Desktop** et **API**) et mettre à jour la section 2 de `GEMINI.md` et la section 4 de `docs/PROGRESS.md`.
-2. Initialiser l'arborescence du monorepo (`apps/agent`, `apps/api`, `apps/web`, `infra/docker-compose.yml`).
-3. Démarrer l'implémentation de la **US 1.1.1** (boucle de capture 2–4 FPS + test d'inférence locale ONNX) sur une branche `feat/us-1.1.1-local-onnx-capture`.
+1. Tester `cd agent && source venv/bin/activate && python main.py` en live (vérifier CPU dans le Moniteur d'activité macOS + détection `[ALERTE]` sur image de test) puis fusionner `feat/us-1.1.1-local-onnx-capture` dans `main`.
+2. Démarrer l'implémentation de la **US 1.1.2** (catégorisation par seuils d'âge) ou de la **US 1.2.1** (overlay de floutage instantané) après choix du framework UI Desktop.

@@ -16,10 +16,9 @@
 ---
 
 ## 2. Stack Technique
-*(À verrouiller dès l'initialisation du dépôt)*
-- **Agent Desktop (Client lourd) :** Python (PyQt/Tkinter) ou Rust (Tauri) + Inférence locale **ONNX Runtime / TFLite**.
+- **Agent Desktop (Client lourd — `agent/`) :** **Python 3.13** (`mss`, `Pillow`, `NumPy`) + Inférence locale **ONNX Runtime** (`CoreMLExecutionProvider` / `CPUExecutionProvider`, `NudeNet`) ; UI Desktop à verrouiller (`PySide6`/`PyQt` ou `Tkinter`).
 - **Frontend Web & Portail TV :** React.js + TypeScript.
-- **Backend API :** FastAPI (Python) ou NestJS (Node.js/TypeScript).
+- **Backend API :** FastAPI (Python) ou NestJS (Node.js/TypeScript) *(à verrouiller)*.
 - **Base de données :** PostgreSQL.
 - **Paiement & DevOps :** Stripe (SaaS), Docker, GitHub Actions / GitLab CI.
 
