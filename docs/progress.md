@@ -1,6 +1,6 @@
 # PROGRESS.md — Suivi & Mémoire de Session (SafeVision)
 
-> **Règle de mise à jour (pour Antigravity) :** À la fin de chaque tâche validée, mets à jour la section *En cours*, ajoute une ligne datée dans *Fait récemment* (garde les 15 dernières entrées max), note toute nouvelle décision technique et précise la *Prochaine étape*.
+> **Règle de mise à jour (pour Antigravity) :** À la fin de chaque tâche validée, mets à jour la section *En cours*, ajoute une ligne datée dans *Fait récemment* (garde les 15 dernières entrées max), résume toute nouvelle décision ci-dessous **et documente-la en détail (`ADR-XXX`) dans [`docs/decisions.md`](./decisions.md)**, puis précise la *Prochaine étape*.
 
 * **Sprint actif :** Sprint 1 — Core Shield (Mois 1 : Agent Desktop & IA Locale)
 * **Dernière mise à jour :** 30/11/2026
@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **30/11/2026** — `docs/decisions.md`, `GEMINI.md`, `docs/progress.md`, `docs/architecture.md`, `.agents/skills/safevision-git/SKILL.md` : Création du journal des décisions (`ADR-001` à `ADR-006`) et ajout de la règle de mise à jour systématique dans tous les fichiers de cadrage.
 * **30/11/2026** — `agent/core/models/shieldgemma2.py`, `agent/core/models/__init__.py`, `agent/tests/test_analyzer.py` : Ajout du plugin **Google ShieldGemma 2 (4B)** (`--model shieldgemma2`, imports lazy `torch`/`transformers`, support cross-platform CUDA/MPS/CPU, policies `sexual` + `suggestive` + `violence` + `dangerous` calibrées par âge).
 * **30/11/2026** — `agent/core/{base,registry,models/*}.py`, `agent/shield/overlay.py`, `agent/main.py`, `GEMINI.md` : Mise en place d'une architecture pluggable multi-modèles (`--model clip|nudenet|hybrid`, ajout de nouveaux modèles via `@register_model`), verrouillage de **PySide6 (Qt 6)** pour Win/Mac/Linux, et floutage gaussien ciblé **uniquement sur les zones en alerte** (`--blur`, click-through, anti-scintillement natif Win/Mac + fallback Linux).
 * **30/11/2026** — `agent/core/classifier.py`, `agent/core/analyzer.py`, `agent/tests/test_analyzer.py` : Ajout des prompts 3D / Roblox NSFW et passage au max-pooling par catégorie (détection validée sur 4/4 images Roblox NSFW, MYM et Vénus).
@@ -63,6 +64,8 @@
 ---
 
 ## 4. Décisions Techniques (Log)
+
+> Historique complet, options étudiées et justifications chiffrées dans **[`docs/decisions.md`](./decisions.md)** *(à compléter à chaque nouvelle décision)*.
 
 ### Validées
 * **Framework UI Agent Desktop : PySide6 (Qt 6) :** Choix verrouillé pour compatibilité native **Windows, macOS et Linux** (overlay de floutage ciblé click-through + futures modales pause/respiration/quiz/PIN).

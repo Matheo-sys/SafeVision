@@ -29,9 +29,11 @@ SafeVision repose sur une architecture hybride **Edge-First / Local-First** :
 safevision/
 ├── GEMINI.md                      # Règles strictes pour l'agent IA
 ├── docs/
-│   ├── ARCHITECTURE.md            # Ce fichier (plan technique)
-│   ├── PROGRESS.md                # Mémoire de session et suivi Trello
-│   └── cahier_des_charges_safevision.md
+│   ├── architecture.md            # Ce fichier (plan technique)
+│   ├── progress.md                # Mémoire de session et suivi Trello
+│   ├── decisions.md               # Journal des décisions d'architecture (ADR)
+│   ├── arbre_fonctionnel.md       # Arbre fonctionnel (5 Epics)
+│   └── CAHIER_DES_CHARGES.md
 ├── apps/
 │   ├── agent/                     # Client lourd Desktop (EPIC 1, 2, 4, 5.1, 5.3)
 │   │   ├── src/

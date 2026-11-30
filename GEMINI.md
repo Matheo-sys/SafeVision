@@ -4,9 +4,10 @@
 **SafeVision** est un logiciel de protection d'écran et de médiation pédagogique pour les familles (enfants 7–14 ans) et les adultes en auto-régulation (*SafeRecovery*).
 - **Cœur métier :** Détection et floutage en temps réel des contenus inadaptés (y compris jeux 3D type Roblox et Smart TV) via une IA **100 % locale** + rituels de quiz (sas de déconnexion) pour éviter les crises d'arrêt d'écran.
 - **Documentation de référence :**
-  - Architecture et schémas : `@docs/ARCHITECTURE.md`
-  - Suivi et mémoire de session : `@docs/PROGRESS.md`
-  - Cahier des charges : `@docs/cahier_des_charges_safevision.md`
+  - Architecture et schémas : `@docs/architecture.md`
+  - Suivi et mémoire de session : `@docs/progress.md`
+  - Journal des décisions (ADR) : `@docs/decisions.md`
+  - Cahier des charges : `@docs/CAHIER_DES_CHARGES.md`
 - **Tableau Trello autorisé (exclusif) :**
   - Nom : **SAFEVISION**
   - URL : https://trello.com/b/UolmtEEn/safevision
@@ -53,7 +54,9 @@ Tu DOIS respecter ces 4 principes sur chaque ligne de code générée :
 - **Périmètre strict :** Ne modifie jamais de fichiers hors du périmètre de la User Story (US) en cours. Pas de refactoring opportuniste non demandé.
 - **Qualité du code :** Code typé strictement (TypeScript / Type hints Python), modulaire, lisible et commenté uniquement sur la logique complexe (le *pourquoi*, pas le *quoi*).
 - **Vérification :** Après chaque implémentation, exécute les tests unitaires et le linter correspondants pour t'assurer qu'il n'y a aucune régression.
-- **Mémoire obligatoire :** À la fin de chaque tâche validée, mets à jour `@docs/PROGRESS.md` (section *Fait récemment*, décisions techniques éventuelles et prochaine étape).
+- **Mémoire obligatoire :**
+  - À la fin de chaque tâche validée, mets à jour `@docs/progress.md` (section *Fait récemment*, décisions techniques éventuelles et prochaine étape).
+  - À chaque nouvelle décision technique, architecturale, IA, produit, UX ou de workflow, ajoute **systématiquement** une entrée `ADR-XXX` datée et argumentée dans `@docs/decisions.md` (contexte, options étudiées, décision, justification/mesures, conséquences).
 
 ---
 

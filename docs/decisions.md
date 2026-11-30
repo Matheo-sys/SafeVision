@@ -1,0 +1,122 @@
+# DECISIONS.md — Journal des Décisions (ADR) — SafeVision
+
+> **Règle obligatoire (pour Antigravity et les contributeurs) :**
+> À chaque nouvelle décision technique, architecturale, produit, UX, IA ou de workflow prise ensemble, **ajoute une nouvelle entrée datée (`ADR-XXX`)** dans ce fichier avant de clôturer la tâche/le commit. Ne supprime jamais une ancienne décision : si une décision évolue ou est remplacée, change son statut en `Remplacée par ADR-XXX` et crée la nouvelle entrée.
+
+---
+
+## Gabarit d'une nouvelle décision
+
+```markdown
+## ADR-XXX — Titre court de la décision
+- **Date :** JJ/MM/AAAA
+- **Statut :** Validée | En expérimentation | Remplacée par ADR-YYY
+- **Périmètre :** `agent` / `api` / `web` / `infra` / `git` / `docs`
+- **Contexte :** Quel problème ou besoin a déclenché cette décision ?
+- **Options étudiées :** Liste concise des alternatives comparées.
+- **Décision retenue :** Ce qui a été choisi.
+- **Justification & mesures :** Pourquoi ce choix (benchmarks, contraintes RGPD/CPU/OS).
+- **Conséquences & compromis :** Impacts positifs, limites connues, dette éventuelle.
+```
+
+---
+
+## ADR-001 — Workflow Git, `.gitignore` RGPD & Skill projet (`safevision-git`)
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `git`, `docs`
+- **Contexte :** Initialisation du dépôt SafeVision avec besoin de protéger strictement les invariants RGPD (aucune capture/vidéo versionnée), la sécurité OWASP/ANSSI (aucun secret/`.env`) et le poids du dépôt (modèles IA lourds `.onnx`/`.tflite`).
+- **Options étudiées :**
+  1. Utilisation libre de Git sans automatisation locale.
+  2. Mise en place d'un skill projet dédié (`.agents/skills/safevision-git/`) accompagné d'un script de contrôle pré-commit local.
+- **Décision retenue :** Initialisation sur la branche principale `main` connectée à `git@github.com:Matheo-sys/SafeVision.git`, stratégie de branches par User Story (`feat/us-<id>-<slug>`), Conventional Commits stricts en anglais avec scopes monorepo (`agent`, `api`, `web`, `infra`, `docs`, `git`, `ci`, `deps`), `.gitignore` complet et script exécutable [`.agents/skills/safevision-git/scripts/pre_commit_check.sh`](../.agents/skills/safevision-git/scripts/pre_commit_check.sh).
+- **Justification & mesures :** Automatise le blocage avant commit des `.env`, clés privées/Stripe, captures d'écran, modèles `*.onnx`/`*.tflite`, fichiers > 5 Mo et messages hors convention.
+- **Conséquences & compromis :** Légère discipline supplémentaire (passage du script avant chaque commit), mais historique propre, auditable et sans fuite de secrets ni de médias.
+
+---
+
+## ADR-002 — Stack Agent Desktop en Python 3.13 + ONNX Runtime & Capture RGB proportionnelle
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`
+- **Contexte :** Verrouiller la stack de l'agent client lourd (US `1.1.1`) pour capturer l'écran à 2–4 FPS en RAM et exécuter une inférence locale `< 50 ms` avec un objectif `< 5 % CPU` et zéro écriture disque.
+- **Options étudiées :**
+  1. **Rust (Tauri)** : binaire ultra-léger mais itération IA plus lente en phase MVP.
+  2. **Python 3.13** (`mss`, `Pillow`, `NumPy`, `onnxruntime`) : prototypage rapide de l'écosystème IA local et packaging ultérieur possible.
+- **Décision retenue :** Verrouillage de **Python 3.13** dans `agent/` avec `mss.MSS()`, redimensionnement proportionnel en RAM (`PIL`, filtre `BILINEAR`, ratio 16:10 préservé), format **RGB** et inférence locale **ONNX Runtime** priorisant `CoreMLExecutionProvider` (Apple Silicon) avec repli automatique `CPUExecutionProvider`.
+- **Justification & mesures :**
+  - L'inspection de `nudenet 3.4.2` a révélé deux bugs amont : l'argument `providers` était commenté en interne (forçant CPU ~20 ms au lieu de CoreML ~10,6 ms) et `_read_image()` appliquait `COLOR_RGBA2BGR` puis `blobFromImage(swapRB=True)`, inversant les canaux R/B si on passait du BGR.
+  - Le redimensionnement forcé en `640×360` déformait les écrans MacBook `1512×982` (16:10) et faisait chuter la confiance de détection (`0.372` → `0.513` une fois le ratio conservé et le RGB rétabli).
+  - Latence mesurée en boucle live 2 FPS : **~19–24 ms** (< 50 ms).
+- **Conséquences & compromis :** Empreinte mémoire Python supérieure à Rust, mais vélocité d'expérimentation IA maximale sur les Sprints 1–2.
+
+---
+
+## ADR-003 — Passage de `NudeNet 320n` seul à `CLIP ViT-B/32 ONNX` avec max-pooling multi-prompts
+- **Date :** 30/11/2026
+- **Statut :** Validée (en cours de comparaison avec d'autres modèles via ADR-004)
+- **Périmètre :** `agent`
+- **Contexte :** Lors des tests réels de l'US `1.1.1` et du démarrage de l'US `1.1.2` (catégorisation `adult`, `violence`, `gore` selon l'âge), les limites de `NudeNet 320n` sont apparues : aucun déclenchement sur des pages suggestives/lingerie (`mym.fans` → uniquement `FACE_FEMALE 0.84` même sur la bannière recadrée), aucune couverture des avatars 3D/Roblox NSFW, ni de la violence/gore.
+- **Options étudiées :**
+  1. Rester sur `NudeNet` (`320n` ou `640m`) : détecteur anatomique uniquement, aveugle au suggestif habillé, aux jeux 3D, à la violence et au gore.
+  2. Utiliser un modèle vision-langage léger en ONNX pur (**`Xenova/clip-vit-base-patch32`** : `vision_model_fp16.onnx` + `text_model_int8.onnx`, sans PyTorch au runtime).
+- **Décision retenue :** Adoption de **CLIP ViT-B/32 ONNX** comme moteur par défaut :
+  - Encodage des prompts texte **une seule fois au démarrage** via `text_model_int8.onnx`, puis libération du modèle texte de la RAM.
+  - **Max-pooling par catégorie** (`compute_category_probabilities`) plutôt que moyenne des embeddings, afin de préserver la précision sur des styles visuels distincts (photos réelles, peintures, avatars 3D Roblox NSFW / Rule 34).
+  - 3 profils calibrés dans [`agent/core/classifier.py`](../agent/core/classifier.py) : `child_7_10`, `teen_11_14`, `adult_recovery` + règle cumulée `adult = adult_explicit + adult_suggestive` + prompt `safe` couvrant les écrans vides/unis.
+- **Justification & mesures :** En une passe unique ONNX CoreML (~27–35 ms) :
+  - Écran sain : `safe = 0.870–0.952` (`[OK]`).
+  - *Vénus* (écran partagé) : `adult_explicit = 0.894` (`adult = 0.977`).
+  - `mym.fans` (écran partagé) : `adult_suggestive = 0.765` (`adult = 0.997`).
+  - **4/4 images Roblox NSFW** : `adult = 0.787 à 0.984` (y compris en écran partagé avec terminal : `0.867`).
+- **Conséquences & compromis :** CLIP est un classifieur global de scène (ne produit pas nativement de bounding boxes pixel-précises), ce qui nécessite une stratégie de localisation séparée (voir ADR-005). Les poids locaux sont stockés dans `agent/models/` (ignoré par Git).
+
+---
+
+## ADR-004 — Architecture IA pluggable multi-modèles (`agent/core/registry.py`)
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`
+- **Contexte :** Besoin de tester et comparer rapidement plusieurs modèles IA locaux (ONNX, détecteurs, VLM) en conditions réelles avant de figer le modèle de production, sans réécrire la boucle de capture ni l'overlay de floutage.
+- **Options étudiées :**
+  1. Modifier `analyzer.py` à chaque test de modèle (risque de régression, comparaisons difficiles).
+  2. Isoler chaque modèle en plugin derrière un contrat unique et un registre central.
+- **Décision retenue :** Mise en place de [`agent/core/base.py`](../agent/core/base.py) (`BaseAnalyzer`, `AnalysisResult`, `RegionBox` en coordonnées normalisées `[0.0, 1.0]`), [`agent/core/registry.py`](../agent/core/registry.py) (`@register_model`, `create_analyzer`, `list_models`) et du dossier `agent/core/models/` contenant `clip`, `nudenet`, `hybrid` (et extensibles en 1 fichier). Sélection via un seul flag CLI : `python main.py --model <nom>`.
+- **Justification & mesures :** Zéro couplage entre la capture/UI et le moteur IA ; les coordonnées normalisées `[0, 1]` sont indépendantes du scaling Retina/HiDPI.
+- **Conséquences & compromis :** Contrat strict à respecter pour chaque nouveau plugin, mais ajout/comparaison d'un modèle en quelques dizaines de lignes sans toucher à `main.py` ni à `overlay.py`.
+
+---
+
+## ADR-005 — UI Desktop cross-platform en `PySide6` (Qt 6), floutage ciblé & Quadtree 2 niveaux
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Activer un floutage visuel **uniquement sur les zones/images en alerte** (et non sur tout l'écran) pour évaluer les modèles en conditions réelles, tout en garantissant une compatibilité **Windows, macOS et Linux** (qui servira aussi aux futures modales pédagogiques de l'EPIC 2 et SafeRecovery).
+- **Options étudiées :**
+  1. `pyobjc-framework-Cocoa` : ultra-léger mais limité à macOS uniquement (rejeté sur exigence Win/Mac/Linux).
+  2. `Tkinter` : limité pour les overlays transparents click-through et les interfaces modernes.
+  3. **`PySide6` (Qt 6 officiel)** : natif Win/Mac/Linux, riche, maintenu officiellement.
+- **Décision retenue :**
+  - Verrouillage de **`PySide6`** dans [`agent/shield/overlay.py`](../agent/shield/overlay.py) : fenêtre transparente plein écran, *always-on-top*, **click-through**, appliquant un flou gaussien en RAM (Pillow) strictement sur les `RegionBox` détectées.
+  - **Thread-safety Qt/AppKit :** worker d'analyse dans un `QThread` connecté aux `@Slot` du `QWidget` via `Qt.ConnectionType.QueuedConnection` (résout le crash `SIGTRAP` AppKit sur macOS).
+  - **Visibilité macOS :** retrait de `Qt.WindowType.Tool` sur macOS (qui créait un `NSPanel` masqué automatiquement dès la perte de focus) + configuration AppKit explicite (`setHidesOnDeactivate_(False)`, `setLevel_(25)`, `setIgnoresMouseEvents_(True)`).
+  - **Anti-scintillement cross-platform sans dépendance pip supplémentaire (via `ctypes`) :** `NSWindowSharingNone` (macOS), `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (Windows), et masquage bref autour de `mss.grab()` (Linux).
+  - **Affinage des zones CLIP (Quadtree 2 niveaux `2×2 → 4×4`) :** remplacement de la grille grossière `3×2` (qui floutait ~69 % de l'écran) par un Quadtree ne raffinant que les quadrants suspects (`risque >= 0.30`) en tuiles `25 % × 25 %` avec fusion strictement alignée par arête.
+- **Justification & mesures :**
+  - Réduction de la surface floutée sur `--model clip` : Vénus `68,7 % → 25,0 %`, Roblox `31,2 %` en 3 sous-zones ciblées, MYM `68,7 % → 37,5 %` (terminal toujours 100 % net à droite).
+  - Écran sain reste à ~30 ms (zéro passage dans le Quadtree).
+- **Conséquences & compromis :** `PySide6` alourdit les dépendances (`~450 Mo` de wheels), mais unifie 100 % de l'UI Desktop Win/Mac/Linux. La précision minimale du Quadtree CLIP reste `6,25 %` de l'écran par tuile ; des détecteurs dédiés (`nudenet`, `hybrid` ou futurs détecteurs d'objets) permettent des boîtes plus serrées.
+
+---
+
+## ADR-006 — Intégration de `Google ShieldGemma 2 (4B)` en plugin lazy (`--model shieldgemma2`)
+- **Date :** 30/11/2026
+- **Statut :** En expérimentation (banc de test)
+- **Périmètre :** `agent`
+- **Contexte :** Tester la précision de référence du classifieur de sécurité d'image **Google ShieldGemma 2 (4B)** (`google/shieldgemma-2-4b-it`) sur nos cas réels (Roblox NSFW, MYM, violence/gore) sans impacter les performances ni la mémoire des modèles ONNX légers.
+- **Options étudiées :**
+  1. Remplacer CLIP par ShieldGemma 2 comme moteur unique (trop lourd ~8,5 Go RAM et trop lent pour du 2 FPS en continu sur un PC familial).
+  2. L'ajouter comme **plugin optionnel à chargement paresseux (lazy)** dans le registre existant.
+- **Décision retenue :** Création de [`agent/core/models/shieldgemma2.py`](../agent/core/models/shieldgemma2.py) (`@register_model("shieldgemma2")`) avec imports `torch`/`transformers` strictement lazy, sélection automatique du device (`cuda` → `mps` → `cpu`), évaluation des policies natives (`sexual`, `violence`, `dangerous`) + policy custom `suggestive` (lingerie / 3D Roblox NSFW), et localisation `2×2` sur la policy déclenchée. Accès sécurisé via licence Hugging Face + `hf auth login` (aucun token en dur).
+- **Justification & mesures :** Permet de benchmarker immédiatement la précision Google en 1 commande (`python main.py --model shieldgemma2 --blur --debug`) tout en gardant `torch` totalement absent de la RAM lorsque `--model clip|nudenet|hybrid` sont utilisés. Ouvre la voie à une future architecture 2 étages (CLIP rapide en continu + juge lourd en cas de doute).
+- **Conséquences & compromis :** Modèle *gated* de ~8,5 Go en `bfloat16` (nécessite 16 Go RAM et compte HF) et latence estimée 0,4–1,5 s/frame — destiné à l'évaluation comparative et à un éventuel rôle de second niveau plutôt qu'au 2 FPS continu bas niveau.

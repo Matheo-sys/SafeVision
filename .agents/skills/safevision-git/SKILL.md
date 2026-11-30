@@ -104,8 +104,9 @@ Suivre ces étapes dans l'ordre avant d'exécuter `git commit` :
    - **Poids du dépôt** : aucun modèle IA lourd (`.onnx`, `.tflite`, `.pt`) ni fichier > 5 Mo.
    - **Format du commit** : conformité stricte Conventional Commits + scope SafeVision.
 
-5. **Mémoire projet (`docs/progress.md`)** :
+5. **Mémoire projet (`docs/progress.md` & `docs/decisions.md`)** :
    - À la fin d'une tâche ou d'une US validée, vérifier que `docs/progress.md` est mis à jour (section *Fait récemment*, décisions techniques, prochaine étape) avant le commit final de la branche.
+   - Si une décision technique, architecturale, IA, produit, UX ou de workflow a été prise, vérifier qu'une nouvelle entrée `ADR-XXX` a bien été ajoutée dans `docs/decisions.md`.
 
 6. **Créer le commit** :
    ```bash
