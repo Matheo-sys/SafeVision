@@ -205,8 +205,10 @@ class LocalizedBlurOverlay:
                         region["w"] * win_w,
                         region["h"] * win_h,
                     )
-                    if rect.width() < 2.0 or rect.height() < 2.0:
+                    if rect.width() < 6.0 or rect.height() < 6.0:
                         continue
+                    # Subtle 2 px inset keeps adjacent distinct boxes visually crisp.
+                    rect = rect.adjusted(2.0, 2.0, -2.0, -2.0)
 
                     path = QPainterPath()
                     path.addRoundedRect(rect, 10.0, 10.0)

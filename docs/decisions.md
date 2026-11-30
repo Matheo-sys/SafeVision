@@ -158,4 +158,26 @@
   - **Vénus (écran partagé) :** `siglip2` atteint **`adult = 0.960`** (pic local `0.975` sur la zone précise).
 - **Conséquences & compromis :** `siglip2` (`patch16`) est ~3× plus lourd que `clip` (`patch32`) par passe (~92 ms vs ~29 ms), ce qui reste compatible avec du 2 FPS en veille mais rallonge la passe de localisation sur alerte (~1 s). L'architecture pluggable permet de comparer les deux en direct (`--model siglip2` vs `--model clip`) avant de figer le modèle de production.
 
+---
+
+## ADR-009 — Localisation Multi-Zones Adaptative sur toute la page (`localize_quadtree_tight`)
+- **Date :** 30/11/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Avec `max_branches=1` (ADR-008), le Quadtree ne zoomait que sur un seul quadrant : sur une page contenant plusieurs images problématiques (ex. une galerie `mym.fans` de 12 photos ou 2 visuels éloignés), une seule zone était couverte et ses 4 sous-tuiles adjacentes apparaissaient collées bord à bord.
+- **Options étudiées :**
+  1. Garder `max_branches=1` : ne protège qu'un seul coin d'une galerie.
+  2. Passer en **Quadtree multi-zones adaptatif** (`max_branches=4`) + fusion alignée par arête (`merge_aligned_regions`).
+- **Décision retenue :**
+  - Exploration de **tous les quadrants suspects** (`max_branches=4`, `refine_risk_threshold=0.25`) au niveau 1 (`2×2`) → niveau 2 (`4×4`).
+  - **Comportement adaptatif au niveau 3 (`8×8`, `12,5 % × 12,5 %`) :**
+    - Si **1 à 2 zones isolées** sont détectées : zoom niveau 3 indépendant sur **chaque** zone pour obtenir de petits carrés serrés et séparés.
+    - Si **≥ 3 tuiles** sont en alerte (galerie dense) : couverture complète de toutes les zones au niveau 2 avec fusion propre des tuiles alignées par arête (`merge_aligned_regions`) afin d'éviter les coutures collées tout en préservant les zones disjointes.
+  - Ajout d'une marge intérieure de `2 px` par rectangle dans [`agent/shield/overlay.py`](../agent/shield/overlay.py).
+- **Justification & mesures :**
+  - Sur `mym.fans` (galerie 12 photos), la couverture passe de 1 seul bloc d'angle à **9/9 tuiles** sur l'ensemble de la galerie, tout en laissant le bandeau du haut et le terminal à droite 100 % nets.
+  - Validé par test unitaire sur 2 zones opposées (`(0.10, 0.10)` et `(0.85, 0.85)`) retournant bien 2 boîtes distinctes.
+- **Conséquences & compromis :** Sur une galerie très dense, la passe de localisation sur alerte traite jusqu'à 12–16 tuiles (très fluide sur `clip` ~500 ms, plus lent sur `siglip2` ~1,5 s ; écran sain reste inchangé à 1 passe unique).
+
+
 

@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **30/11/2026** — `agent/core/base.py`, `agent/shield/overlay.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Passage au **Quadtree multi-zones adaptatif** (`max_branches=4`, fusion alignée par arête sans coutures collées, zoom `12,5 % × 12,5 %` sur chaque zone isolée et couverture complète des galeries multi-images, marge `2 px` dans l'overlay) + documentation `ADR-009`.
 * **30/11/2026** — `agent/core/models/siglip2_onnx.py`, `agent/core/base.py`, `agent/shield/overlay.py`, `agent/main.py`, `docs/decisions.md` : Ajout du plugin **Google SigLIP 2 ONNX** (`--model siglip2`, `safe=0.993` sur écran sain, `adult=0.970` sur Roblox NSFW, `0.994` sur MYM, ~92 ms sur CoreML), factorisation du **Quadtree 3 niveaux (`12,5 % × 12,5 %`)**, bordure nette + option `--box-only`, et documentation `ADR-008`.
 * **30/11/2026** — `agent/core/models/`, `agent/main.py`, `docs/decisions.md` : Retrait du plugin expérimental `shieldgemma2` (trop lourd : 46 s de chargement, > 32 s/frame — documenté en `ADR-007`), ajout d'un garde-fou `try/except` dans le worker `QThread` de `main.py`, et retour sur la pile légère ONNX (`clip`, `nudenet`, `hybrid`) pour phase de fine-tuning.
 * **30/11/2026** — `docs/decisions.md`, `GEMINI.md`, `docs/progress.md`, `docs/architecture.md`, `.agents/skills/safevision-git/SKILL.md` : Création du journal des décisions (`ADR-001` à `ADR-006`) et ajout de la règle de mise à jour systématique dans tous les fichiers de cadrage.

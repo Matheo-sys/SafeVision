@@ -208,6 +208,53 @@ class ModelRegistryAndRegionUnitTests(unittest.TestCase):
         self.assertLessEqual(regions[0]["x"], target_x)
         self.assertGreaterEqual(regions[0]["x"] + regions[0]["w"], target_x)
 
+    def test_quadtree_multi_zone_detects_two_opposite_hotspots_separately(self) -> None:
+        from core.base import localize_quadtree_tight
+
+        hotspots = [(0.10, 0.10), (0.85, 0.85)]
+
+        def fake_eval(boxes):
+            out = []
+            for b in boxes:
+                bx, by, bw, bh = b
+                hit = any(bx <= hx <= bx + bw and by <= hy <= by + bh for hx, hy in hotspots)
+                if hit:
+                    out.append(
+                        (
+                            b,
+                            {
+                                "is_unsafe": True,
+                                "category": "adult_suggestive",
+                                "alerts": [{"category": "adult_suggestive", "score": 0.85, "threshold": 0.45}],
+                                "scores": {"safe": 0.10, "adult": 0.85, "violence": 0.0, "gore": 0.0},
+                            },
+                        )
+                    )
+                else:
+                    out.append(
+                        (
+                            b,
+                            {
+                                "is_unsafe": False,
+                                "category": "safe",
+                                "alerts": [],
+                                "scores": {"safe": 0.98, "adult": 0.01, "violence": 0.0, "gore": 0.0},
+                            },
+                        )
+                    )
+            return out
+
+        regions = localize_quadtree_tight(fake_eval, max_depth=3)
+        self.assertEqual(len(regions), 2)
+        for hx, hy in hotspots:
+            self.assertTrue(
+                any(
+                    r["x"] <= hx <= r["x"] + r["w"] and r["y"] <= hy <= r["y"] + r["h"]
+                    for r in regions
+                ),
+                f"Expected hotspot {(hx, hy)} to be covered by {regions}",
+            )
+
     def test_unknown_model_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):
             create_analyzer("non_existent_model")

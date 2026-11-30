@@ -162,19 +162,115 @@ def _decision_max_risk(decision: Mapping[str, object]) -> float:
     )
 
 
+def merge_aligned_regions(regions: Sequence[RegionBox]) -> list[RegionBox]:
+    """Merge only exact edge-aligned adjacent tiles (never inflate L-shapes/diagonals)."""
+    if len(regions) <= 1:
+        return list(regions)
+
+    boxes = [dict(r) for r in regions]
+    eps = 0.005
+    merged = True
+    while merged:
+        merged = False
+        result: list[dict[str, object]] = []
+        used = [False] * len(boxes)
+
+        for i in range(len(boxes)):
+            if used[i]:
+                continue
+            cur = boxes[i]
+            used[i] = True
+            ax = float(cur["x"])
+            ay = float(cur["y"])
+            aw = float(cur["w"])
+            ah = float(cur["h"])
+            best_score = float(cur["score"])
+            best_cat = str(cur["category"])
+
+            for j in range(i + 1, len(boxes)):
+                if used[j]:
+                    continue
+                other = boxes[j]
+                bx = float(other["x"])
+                by = float(other["y"])
+                bw = float(other["w"])
+                bh = float(other["h"])
+
+                same_row = abs(ay - by) <= eps and abs(ah - bh) <= eps
+                touch_h = abs((ax + aw) - bx) <= eps or abs((bx + bw) - ax) <= eps
+
+                same_col = abs(ax - bx) <= eps and abs(aw - bw) <= eps
+                touch_v = abs((ay + ah) - by) <= eps or abs((by + bh) - ay) <= eps
+
+                if (same_row and touch_h) or (same_col and touch_v):
+                    nx1 = min(ax, bx)
+                    ny1 = min(ay, by)
+                    nx2 = max(ax + aw, bx + bw)
+                    ny2 = max(ay + ah, by + bh)
+                    ax, ay, aw, ah = nx1, ny1, nx2 - nx1, ny2 - ny1
+                    if float(other["score"]) > best_score:
+                        best_score = float(other["score"])
+                        best_cat = str(other["category"])
+                    used[j] = True
+                    merged = True
+
+            result.append(
+                {
+                    "x": round(ax, 4),
+                    "y": round(ay, 4),
+                    "w": round(aw, 4),
+                    "h": round(ah, 4),
+                    "category": best_cat,
+                    "score": round(best_score, 3),
+                }
+            )
+        boxes = result
+
+    return [
+        {
+            "x": float(b["x"]),
+            "y": float(b["y"]),
+            "w": float(b["w"]),
+            "h": float(b["h"]),
+            "category": str(b["category"]),
+            "score": float(b["score"]),
+        }
+        for b in boxes
+    ]
+
+
+def _region_from_decision(
+    box: tuple[float, float, float, float],
+    decision: Mapping[str, object],
+) -> RegionBox:
+    alerts = decision.get("alerts")
+    if isinstance(alerts, list) and alerts:
+        score = float(alerts[0]["score"])
+    else:
+        score = _decision_max_risk(decision)
+    cat = str(decision["category"])
+    if cat == RiskCategory.SAFE.value:
+        cat = "adult"
+    return clamp_region(box[0], box[1], box[2], box[3], category=cat, score=score)
+
+
 def localize_quadtree_tight(
     evaluate_boxes: Callable[
         [Sequence[tuple[float, float, float, float]]],
         list[tuple[tuple[float, float, float, float], Mapping[str, object]]],
     ],
     max_depth: int = 3,
-    max_branches: int = 1,
-    refine_risk_threshold: float = 0.30,
+    max_branches: int = 4,
+    refine_risk_threshold: float = 0.25,
 ) -> list[RegionBox]:
-    """Zoom progressively (2x2 -> 4x4 -> 8x8) to produce the tightest unsafe square(s).
+    """Adaptive multi-zone quadtree covering ALL unsafe regions across a page.
 
-    At depth 3, each sub-tile covers 12.5% x 12.5% (1.56% of the screen),
-    minimizing visual obstruction while highlighting the exact hotspot.
+    - Level 1 (2x2): explores all suspect quadrants (up to 4) so multiple disjoint
+      unsafe areas or full galleries are never truncated to a single corner.
+    - Level 2 (4x4, 25%x25%): detects every unsafe tile across the screen.
+    - Level 3 (8x8, 12.5%x12.5%): when 1-2 isolated tiles trigger, zooms into EACH
+      of them independently for tiny tight boxes; on dense galleries (>= 3 tiles),
+      returns all aligned merged Level-2 regions so every photo stays covered.
     """
     # Level 1: 2x2 quadrants (50% x 50%)
     level1 = evaluate_boxes(subdivide_box(0.0, 0.0, 1.0, 1.0))
@@ -187,7 +283,7 @@ def localize_quadtree_tight(
         suspect_l1 = [max(level1, key=lambda item: _decision_max_risk(item[1]))]
     suspect_l1.sort(key=lambda item: _decision_max_risk(item[1]), reverse=True)
 
-    # Level 2: 4x4 sub-tiles (25% x 25%) inside the top suspect quadrant(s)
+    # Level 2: 4x4 sub-tiles (25% x 25%) inside ALL suspect quadrants (up to max_branches)
     l2_boxes: list[tuple[float, float, float, float]] = []
     for (qx, qy, qw, qh), _ in suspect_l1[:max_branches]:
         l2_boxes.extend(subdivide_box(qx, qy, qw, qh))
@@ -198,44 +294,27 @@ def localize_quadtree_tight(
         hot_l2 = [max(level2, key=lambda item: _decision_max_risk(item[1]))]
     hot_l2.sort(key=lambda item: _decision_max_risk(item[1]), reverse=True)
 
-    if max_depth <= 2:
-        return [
-            clamp_region(
-                b[0],
-                b[1],
-                b[2],
-                b[3],
-                category=str(d["category"])
-                if d["category"] != RiskCategory.SAFE.value
-                else "adult",
-                score=_decision_max_risk(d),
-            )
-            for b, d in hot_l2
-        ]
+    # Dense multi-photo gallery (>= 3 unsafe tiles) or depth 2: cover all unsafe tiles cleanly.
+    if max_depth <= 2 or len(hot_l2) >= 3:
+        regions = [_region_from_decision(b, d) for b, d in hot_l2]
+        return merge_aligned_regions(regions)
 
-    # Level 3: 8x8 fine squares (12.5% x 12.5%) inside the hottest Level-2 tile(s)
+    # Isolated unsafe spots (1-2 tiles): zoom Level 3 (12.5% x 12.5%) on EACH spot independently.
     l3_boxes: list[tuple[float, float, float, float]] = []
-    for (tx, ty, tw, th), _ in hot_l2[:max_branches]:
+    for (tx, ty, tw, th), _ in hot_l2:
         l3_boxes.extend(subdivide_box(tx, ty, tw, th))
     level3 = evaluate_boxes(l3_boxes)
 
-    hot_l3 = [item for item in level3 if bool(item[1]["is_unsafe"])]
-    if not hot_l3:
-        # Keep only the single highest-risk 12.5% x 12.5% square right on the peak
-        hot_l3 = [max(level3, key=lambda item: _decision_max_risk(item[1]))]
+    regions_l3: list[RegionBox] = []
+    for parent_idx in range(len(hot_l2)):
+        children = level3[parent_idx * 4 : (parent_idx + 1) * 4]
+        hot_children = [item for item in children if bool(item[1]["is_unsafe"])]
+        if not hot_children:
+            hot_children = [max(children, key=lambda item: _decision_max_risk(item[1]))]
+        for box, dec in hot_children:
+            regions_l3.append(_region_from_decision(box, dec))
 
-    regions: list[RegionBox] = []
-    for (fx, fy, fw, fh), dec in hot_l3:
-        alerts = dec.get("alerts")
-        if isinstance(alerts, list) and alerts:
-            score = float(alerts[0]["score"])
-        else:
-            score = _decision_max_risk(dec)
-        cat = str(dec["category"])
-        if cat == RiskCategory.SAFE.value:
-            cat = "adult"
-        regions.append(clamp_region(fx, fy, fw, fh, category=cat, score=score))
-    return regions
+    return merge_aligned_regions(regions_l3)
 
 
 class BaseAnalyzer(ABC):
