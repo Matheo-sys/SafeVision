@@ -1,6 +1,6 @@
+huggingface-hub==2.5.0
 mss==10.2.0
-nudenet==3.4.2
 numpy==2.5.5
 onnxruntime==1.32.0
-opencv-python-headless==5.1.0.95
 pillow==13.0.0
+tokenizers==0.23.3

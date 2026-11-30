@@ -9,9 +9,9 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Catégorisation multi-risques (`adult_explicit`, `adult_suggestive`, `violence`, `gore`) par seuils d'âge via un modèle ONNX vision-langage léger (`MobileCLIP` / `CLIP`).
-* **User Story cible :** `1.1.2` — Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge.
-* **Statut :** US `1.1.1` validée et fusionnée sur `main` (~18–25 ms sur CoreML à 2 FPS) ; démarrage de l'US `1.1.2`.
+* **Tâche active :** Validation live de l'US `1.1.2` (catégorisation multi-risques CLIP ONNX par profil d'âge) puis préparation de l'overlay de floutage instantané (US `1.2.1`).
+* **User Story cible :** `1.2.1` — Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran).
+* **Statut :** US `1.1.2` implémentée et testée sur `feat/us-1.1.2-content-categorization` (9/9 tests verts, ~31–36 ms sur CoreML, détection confirmée sur contenu explicite + suggestif type MYM).
 
 ---
 
@@ -20,7 +20,7 @@
 ### Sprint 1 — Core Shield (`EPIC 1 : Agent Protection IA`)
 * [ ] `0.0` Initialisation du monorepo (`apps/api`, `apps/web`, `infra/`) & environnement Docker *(dossier `agent/` initialisé en Python 3.13)*
 * [x] `1.1.1` US : Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX (< 50 ms, < 5 % CPU)
-* [ ] `1.1.2` US : Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge
+* [x] `1.1.2` US : Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge
 * [ ] `1.2.1` US : Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran)
 * [ ] `1.2.2` US : Blocage temporaire du son système si détection critique
 * [ ] `1.3.1` US : Mode Éco-veille (suspension IA à 0 % CPU si écran inactif/verrouillé)
@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **30/11/2026** — `agent/core/classifier.py`, `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `agent/requirements.txt`, `GEMINI.md`, `.gitignore` : Implémentation de l'US `1.1.2` — moteur local **CLIP ViT-B/32 ONNX** (`vision_model_fp16.onnx` sur CoreML + encodage prompts one-shot via `text_model_int8.onnx`, zéro PyTorch), 3 profils d'âge (`child_7_10`, `teen_11_14`, `adult_recovery`), détection validée en ~31–36 ms sur écran sain (`safe=0.952`), nu explicite (`0.958`) et contenu suggestif MYM (`adult=0.957`), 9/9 tests verts.
 * **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py` : Correction du pipeline image (passage en RGB pour contourner la double inversion de `nudenet 3.4.2`, redimensionnement proportionnel max `960 px`, `mss.MSS()`, mode `--debug` métadonnées seules, 6/6 tests verts) et validation de la fusion US `1.1.1` sur `main`.
 * **30/11/2026** — `agent/core/analyzer.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `agent/requirements.txt`, `GEMINI.md` : Implémentation de l'US `1.1.1` (capture `mss` 2 FPS redimensionnée en RAM, inférence locale ONNX via `NudeDetector` avec `CoreMLExecutionProvider` ~19–20 ms, tests unitaires/intégration verts) et verrouillage de Python 3.13 pour l'Agent Desktop.
 * **30/11/2026** — `.gitignore`, `.agents/skills/safevision-git/` : Initialisation du dépôt Git local (`main`), configuration du `.gitignore` (stack + Privacy by Design) et création du skill `safevision-git` avec script de contrôle pré-commit.
@@ -77,11 +78,11 @@
 
 ## 5. Bugs connus & Dettes techniques
 
-* *`NudeNet 320n` insuffisant sur le contenu suggestif/lingerie, la violence et le gore : remplacement planifié dès l'US `1.1.2` par un encodeur vision-langage ONNX.*
+* *Aucun bug bloquant ouvert (le remplacement de `NudeNet 320n` par CLIP ViT-B/32 ONNX résout la détection des contenus suggestifs, violents et gore ; calibration fine des prompts à poursuivre au fil des tests réels).*
 
 ---
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Implémenter l'**US `1.1.2`** sur la branche `feat/us-1.1.2-content-categorization` : encodeur image ONNX (`MobileCLIP` / `CLIP`) + catégorisation `adult_explicit`, `adult_suggestive`, `violence`, `gore` calibrée par tranche d'âge (< 50 ms sur CoreML).
-2. Valider la détection sur les cas réels (écran sain, peinture/contenu suggestif, scènes violentes) puis passer à l'**US `1.2.1`** (overlay de floutage instantané).
+1. Tester `python main.py --debug` (et `--profile child_7_10` / `teen_11_14` / `adult_recovery`) en live puis fusionner `feat/us-1.1.2-content-categorization` dans `main`.
+2. Verrouiller le framework UI Desktop (**PySide6/PyQt** vs **Tkinter**) et implémenter l'**US `1.2.1`** (overlay de floutage instantané 0 ms compatible jeux 3D / plein écran).

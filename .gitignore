@@ -36,6 +36,7 @@ captures/
 *.mkv
 apps/agent/models/*.onnx
 apps/agent/models/*.tflite
+agent/models/
 *.onnx
 *.tflite
 *.pt

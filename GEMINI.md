@@ -16,7 +16,7 @@
 ---
 
 ## 2. Stack Technique
-- **Agent Desktop (Client lourd — `agent/`) :** **Python 3.13** (`mss`, `Pillow`, `NumPy`) + Inférence locale **ONNX Runtime** (`CoreMLExecutionProvider` / `CPUExecutionProvider`, `NudeNet`) ; UI Desktop à verrouiller (`PySide6`/`PyQt` ou `Tkinter`).
+- **Agent Desktop (Client lourd — `agent/`) :** **Python 3.13** (`mss`, `Pillow`, `NumPy`) + Inférence locale **ONNX Runtime** (`CoreMLExecutionProvider` / `CPUExecutionProvider`, **CLIP ViT-B/32 ONNX** multi-catégories `adult_explicit` / `adult_suggestive` / `violence` / `gore`) ; UI Desktop à verrouiller (`PySide6`/`PyQt` ou `Tkinter`).
 - **Frontend Web & Portail TV :** React.js + TypeScript.
 - **Backend API :** FastAPI (Python) ou NestJS (Node.js/TypeScript) *(à verrouiller)*.
 - **Base de données :** PostgreSQL.
