@@ -126,7 +126,7 @@ def apply_capture_exclusion(win_id: int, platform_name: str = "") -> bool:
 class LocalizedBlurOverlay:
     """Transparent click-through PySide6 overlay blurring only alert regions."""
 
-    def __init__(self, show_labels: bool = True) -> None:
+    def __init__(self, show_labels: bool = True, box_only: bool = False) -> None:
         from PySide6.QtCore import QRectF, Qt, Slot
         from PySide6.QtGui import (
             QColor,
@@ -139,6 +139,7 @@ class LocalizedBlurOverlay:
         from PySide6.QtWidgets import QApplication, QWidget
 
         self._show_labels = show_labels
+        self._box_only = box_only
         self._patches: list[tuple[RegionBox, QImage, bytes]] = []
         self.capture_excluded: bool = False
 
@@ -208,25 +209,37 @@ class LocalizedBlurOverlay:
                         continue
 
                     path = QPainterPath()
-                    path.addRoundedRect(rect, 14.0, 14.0)
+                    path.addRoundedRect(rect, 10.0, 10.0)
 
                     painter.save()
                     painter.setClipPath(path)
-                    painter.drawImage(rect, qimg)
-                    # Gentle frosted veil matching SafeVision's calm UX philosophy.
-                    painter.fillPath(path, QColor(20, 28, 40, 110))
+                    if outer._box_only:
+                        painter.fillPath(path, QColor(255, 90, 70, 32))
+                    else:
+                        painter.drawImage(rect, qimg)
+                        # Gentle frosted veil matching SafeVision's calm UX philosophy.
+                        painter.fillPath(path, QColor(20, 28, 40, 105))
                     painter.restore()
 
-                    painter.setPen(QPen(QColor(255, 255, 255, 130), 1.5))
+                    # Crisp frame so even tiny 12.5%x12.5% squares are clearly visible during testing.
+                    border_color = (
+                        QColor(255, 95, 75, 235)
+                        if outer._box_only
+                        else QColor(255, 165, 80, 225)
+                    )
+                    painter.setPen(QPen(border_color, 2.5))
                     painter.drawPath(path)
 
-                    if outer._show_labels and rect.width() >= 110 and rect.height() >= 44:
-                        label = f"Zone protégée ({region['category']})"
-                        font = QFont("Helvetica", 11)
+                    if outer._show_labels and rect.width() >= 70 and rect.height() >= 28:
+                        label = f"{region['category']} ({region['score']:.2f})"
+                        font = QFont("Helvetica", 9)
                         font.setBold(True)
                         painter.setFont(font)
-                        painter.setPen(QColor(245, 248, 255, 235))
-                        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+                        badge_h = min(22.0, rect.height())
+                        badge_rect = QRectF(rect.x() + 4.0, rect.y() + 4.0, rect.width() - 8.0, badge_h)
+                        painter.fillRect(badge_rect, QColor(15, 20, 30, 180))
+                        painter.setPen(QColor(255, 255, 255, 240))
+                        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, label)
 
                 painter.end()
 

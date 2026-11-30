@@ -17,8 +17,7 @@ from ..base import (
     AnalysisResult,
     BaseAnalyzer,
     RegionBox,
-    clamp_region,
-    merge_overlapping_regions,
+    localize_quadtree_tight,
 )
 from ..classifier import (
     CATEGORY_PROMPTS,
@@ -367,63 +366,11 @@ class ClipOnnxAnalyzer(BaseAnalyzer):
         )
 
     def localize_regions(self, img_rgb: NDArray[np.uint8]) -> list[RegionBox]:
-        """Locate only the unsafe sub-regions via a 2-stage 2x2 -> 4x4 quadtree."""
-        # Stage 1: coarse 2x2 quadrants to discard safe halves (e.g. terminal/code).
-        quadrants = _subdivide_box(0.0, 0.0, 1.0, 1.0)
-        stage1 = self._evaluate_boxes(img_rgb, quadrants)
-
-        # Refine any quadrant that is unsafe or shows >= 0.30 risk (catches images near edges).
-        suspect = [
-            (box, dec)
-            for box, dec in stage1
-            if bool(dec["is_unsafe"]) or self._max_risk_score(dec) >= 0.30
-        ]
-        if not suspect:
-            suspect = [max(stage1, key=lambda item: self._max_risk_score(item[1]))]
-
-        suspect.sort(key=lambda item: self._max_risk_score(item[1]), reverse=True)
-
-        # Stage 2: zoom into up to 2 suspect quadrants (8 fine 25%x25% sub-tiles max).
-        sub_boxes: list[tuple[float, float, float, float]] = []
-        for (qx, qy, qw, qh), _ in suspect[:2]:
-            sub_boxes.extend(_subdivide_box(qx, qy, qw, qh))
-
-        stage2 = self._evaluate_boxes(img_rgb, sub_boxes)
-        unsafe_regions: list[RegionBox] = []
-        for (tx, ty, tw, th), dec in stage2:
-            if bool(dec["is_unsafe"]):
-                alerts = dec["alerts"]
-                assert isinstance(alerts, list)
-                top_score = float(alerts[0]["score"])
-                unsafe_regions.append(
-                    clamp_region(
-                        tx,
-                        ty,
-                        tw,
-                        th,
-                        category=str(dec["category"]),
-                        score=top_score,
-                    )
-                )
-
-        if unsafe_regions:
-            return _merge_aligned_regions(unsafe_regions)
-
-        # Fallback: blur only the single highest-risk fine sub-tile.
-        best_box, best_dec = max(stage2, key=lambda item: self._max_risk_score(item[1]))
-        bx, by, bw, bh = best_box
-        return [
-            clamp_region(
-                bx,
-                by,
-                bw,
-                bh,
-                category=str(best_dec["category"])
-                if best_dec["category"] != RiskCategory.SAFE.value
-                else "adult",
-                score=self._max_risk_score(best_dec),
-            )
-        ]
+        """Locate the tightest unsafe square(s) via a 3-level 2x2 -> 4x4 -> 8x8 quadtree."""
+        return localize_quadtree_tight(
+            evaluate_boxes=lambda boxes: self._evaluate_boxes(img_rgb, boxes),
+            max_depth=3,
+        )
 
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
         """Analyze an in-memory RGB frame and localize unsafe zones only on alert."""

@@ -112,6 +112,7 @@ def run_shield_with_blur(
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     fps: int = FPS,
     debug: bool = False,
+    box_only: bool = False,
 ) -> None:
     """Run the 2-4 FPS analyzer in a worker thread with localized PySide6 blur."""
     if not 2 <= fps <= 4:
@@ -121,15 +122,16 @@ def run_shield_with_blur(
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication(sys.argv)
-    overlay = LocalizedBlurOverlay(show_labels=True)
+    overlay = LocalizedBlurOverlay(show_labels=True, box_only=box_only)
+    mode_label = "cadre seul" if box_only else "floutage ciblé"
 
-    print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, floutage ciblé)...")
+    print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, {mode_label})...")
     analyzer = create_analyzer(model_name=model_name, profile=profile)
     providers = ", ".join(analyzer.active_providers)
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
         f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
-        f"profil={profile_value}, floutage=zones ciblées). Appuie sur Ctrl+C pour arrêter.\n"
+        f"profil={profile_value}, overlay={mode_label}). Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     # Probe capture exclusion support once before starting the capture loop.
@@ -261,17 +263,23 @@ def main() -> None:
         help="Activer le floutage ciblé (PySide6) uniquement sur les zones en alerte",
     )
     parser.add_argument(
+        "--box-only",
+        action="store_true",
+        help="Afficher uniquement un petit cadre coloré (sans flou) autour de la zone détectée",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Afficher les scores par catégorie (métadonnées texte uniquement)",
     )
     args = parser.parse_args()
 
-    if args.blur:
+    if args.blur or args.box_only:
         run_shield_with_blur(
             model_name=args.model,
             profile=args.profile,
             debug=args.debug,
+            box_only=args.box_only and not args.blur,
         )
     else:
         run_shield(

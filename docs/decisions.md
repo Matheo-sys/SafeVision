@@ -137,3 +137,25 @@
   - À titre de comparaison, `CLIP ViT-B/32 ONNX` (`176 Mo` FP16) démarre en `< 1 s` et tourne en **~26–35 ms** sur CoreML.
 - **Conséquences & compromis :** On renonce à un VLM 4B généraliste au profit de modèles spécialisés compacts compatibles OTA (US `5.3.1`) et exécutables sur n'importe quel PC/Mac/Linux familial.
 
+---
+
+## ADR-008 — Ajout du plugin `Google SigLIP 2 ONNX` (`--model siglip2`) & Quadtree 3 niveaux (`12,5 % × 12,5 %`)
+- **Date :** 30/11/2026
+- **Statut :** Validée (en évaluation comparative face à `clip`)
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** En l'absence de dataset/infra d'entraînement immédiate pour du fine-tuning, besoin de comparer `CLIP ViT-B/32` à un backbone vision-langage ONNX plus moderne sans PyTorch au runtime, et de réduire la zone floutée au **plus petit carré possible** pour visualiser précisément ce que chaque modèle détecte.
+- **Options étudiées :**
+  1. Rester sur `CLIP ViT-B/32` seul (patchs `32×32`, 49 patchs par image, Quadtree 2 niveaux `25 % × 25 %`).
+  2. Ajouter **`onnx-community/siglip2-base-patch16-224-ONNX`** (`vision_model_fp16.onnx` + `text_model_int8.onnx`, patchs `16×16` = 196 patchs soit 4× plus de détail spatial) + factoriser un **Quadtree 3 niveaux (`2×2 → 4×4 → 8×8`)** + option visuelle `--box-only`.
+- **Décision retenue :**
+  - Création du plugin [`agent/core/models/siglip2_onnx.py`](../agent/core/models/siglip2_onnx.py) (`@register_model("siglip2")`), 100 % ONNX Runtime (CoreML/CPU), prompts encodés une seule fois au démarrage puis modèle texte libéré.
+  - Factorisation de `localize_quadtree_tight` (`max_depth=3`, `max_branches=1`) dans [`agent/core/base.py`](../agent/core/base.py) pour `clip` et `siglip2` : chaque mini-carré ne couvre que **`12,5 % × 12,5 %` (`1,56 %` de l'écran)**.
+  - Bordure nette colorée + badge `(catégorie + score)` + mode optionnel `--box-only` dans [`agent/shield/overlay.py`](../agent/shield/overlay.py) et [`agent/main.py`](../agent/main.py).
+- **Justification & mesures (CoreML sur MacBook Pro) :**
+  - **Écran sain :** `siglip2` atteint **`safe = 0.993`** (`adult = 0.007`, ~92 ms) contre `safe = 0.870` sur `clip` (~29 ms) — nette baisse du risque de faux positif.
+  - **Roblox NSFW (écran partagé) :** `siglip2` atteint **`adult = 0.970`** (contre `0.867` sur `clip`).
+  - **MYM.fans (écran partagé) :** `siglip2` atteint **`adult = 0.994`**, ciblé sur `1 à 4` mini-carrés (`1,56–6,25 %` de l'écran).
+  - **Vénus (écran partagé) :** `siglip2` atteint **`adult = 0.960`** (pic local `0.975` sur la zone précise).
+- **Conséquences & compromis :** `siglip2` (`patch16`) est ~3× plus lourd que `clip` (`patch32`) par passe (~92 ms vs ~29 ms), ce qui reste compatible avec du 2 FPS en veille mais rallonge la passe de localisation sur alerte (~1 s). L'architecture pluggable permet de comparer les deux en direct (`--model siglip2` vs `--model clip`) avant de figer le modèle de production.
+
+

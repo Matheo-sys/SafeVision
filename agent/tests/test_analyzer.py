@@ -161,8 +161,52 @@ class ModelRegistryAndRegionUnitTests(unittest.TestCase):
 
     def test_builtin_models_are_registered(self) -> None:
         models = list_models()
-        for expected in ("clip", "hybrid", "nudenet"):
+        for expected in ("clip", "hybrid", "nudenet", "siglip2"):
             self.assertIn(expected, models)
+
+    def test_quadtree_level3_zooms_to_12_5_percent_square(self) -> None:
+        from core.base import localize_quadtree_tight
+
+        # Simulated hotspot located around (0.18, 0.30)
+        target_x, target_y = 0.18, 0.30
+
+        def fake_eval(boxes):
+            out = []
+            for b in boxes:
+                bx, by, bw, bh = b
+                contains = bx <= target_x <= bx + bw and by <= target_y <= by + bh
+                if contains:
+                    out.append(
+                        (
+                            b,
+                            {
+                                "is_unsafe": True,
+                                "category": "adult_explicit",
+                                "alerts": [{"category": "adult_explicit", "score": 0.9, "threshold": 0.4}],
+                                "scores": {"safe": 0.05, "adult": 0.9, "violence": 0.0, "gore": 0.0},
+                            },
+                        )
+                    )
+                else:
+                    out.append(
+                        (
+                            b,
+                            {
+                                "is_unsafe": False,
+                                "category": "safe",
+                                "alerts": [],
+                                "scores": {"safe": 0.98, "adult": 0.01, "violence": 0.0, "gore": 0.0},
+                            },
+                        )
+                    )
+            return out
+
+        regions = localize_quadtree_tight(fake_eval, max_depth=3)
+        self.assertEqual(len(regions), 1)
+        self.assertAlmostEqual(regions[0]["w"], 0.125, places=3)
+        self.assertAlmostEqual(regions[0]["h"], 0.125, places=3)
+        self.assertLessEqual(regions[0]["x"], target_x)
+        self.assertGreaterEqual(regions[0]["x"] + regions[0]["w"], target_x)
 
     def test_unknown_model_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):
