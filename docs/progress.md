@@ -9,19 +9,19 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Implémentation de l'**`US 1.4 - Mode Éco-veille`** sur la branche `feat/us-1.4-eco-sleep` — suspension totale `0 % CPU` (0 capture, 0 ONNX) si écran éteint/verrouillé/session inactive + cadence éco `0,5 FPS` sur écran fixe inactif (`ADR-015`).
-* **User Story cible (Trello) :** `US 1.4 - Mode Éco-veille` *(carte `En cours` sur `SAFEVISION`)*.
-* **Statut :** `US 1.3` mergée dans `main` (`cc71ca1`). `US 1.4` (Mode Éco-veille), correctif faux positifs YouTube/Twitch (`ADR-016`) et moteur **multi-fenêtres à capture unique par moniteur + plafond 2 IA/tick** (`ADR-017`) implémentés et vérifiés (34/34 tests verts) — prêt pour validation live, merge `main` et démarrage de l'EPIC 2 (`US 2.1` Modale d'apaisement).
+* **Tâche active :** **EPIC 1 (`Core Shield`) terminée à 100 % et mergée sur `main`** (`US 1.1` à `US 1.4` + guide complet [`docs/epic1_core_shield.md`](./epic1_core_shield.md)). Préparation du démarrage de l'**EPIC 2 (`US 2.1` — Modale d'apaisement / Sas de rupture)**.
+* **User Story cible (Trello) :** Prochaine carte : `US 2.1 - Modale d'apaisement (Sas de rupture)` *(toutes les cartes `US 1.1`–`1.4` passées dans **Fait** sur `SAFEVISION`)*.
+* **Statut :** `US 1.1`, `US 1.2`, `US 1.3` et `US 1.4` mergées sur `main` et poussées sur `origin/main` (34/34 tests verts). Guide récapitulatif vulgarisé + technique de l'EPIC 1 livré dans [`docs/epic1_core_shield.md`](./epic1_core_shield.md).
 
 ---
 
 ## 2. Suivi du Backlog (Sync Trello — `SAFEVISION`)
 
-### Sprint 1 — Core Shield (`EPIC 1 : Agent de Protection IA`)
+### Sprint 1 — Core Shield (`EPIC 1 : Agent de Protection IA`) — ✅ TERMINÉ
 * [x] `US 1.1` Capture vidéo optimisée (2–4 FPS, < 5 % CPU) *(Trello : **Fait**)*
 * [x] `US 1.2` Inférence IA Locale ONNX (`siglip2` par défaut + `clip` rapide, catégorisation multi-risques par âge, latence fixe CoreML `batch=1`) *(Trello : **Fait**)*
-* [x] `US 1.3` Floutage instantané (Overlay `PySide6` sur fenêtre active + diff perceptuel 0 % GPU si statique + hystérésis — `ADR-010` & `ADR-014`) *(mergée `main`)*
-* [x] `US 1.4` Mode Éco-veille (suspension IA & capture à 0 % CPU si écran éteint/verrouillé + éco-inactivité anti-contournement vidéo — `ADR-015`) *(Trello : **En cours**)*
+* [x] `US 1.3` Floutage instantané (Overlay `PySide6` multi-fenêtres + capture unique/écran + découpage Z-order `QRegion` + hystérésis — `ADR-010`, `ADR-014`, `ADR-017`) *(Trello : **Fait**)*
+* [x] `US 1.4` Mode Éco-veille (suspension IA & capture à 0 % CPU si écran éteint/verrouillé + éco-inactivité anti-contournement vidéo — `ADR-015`) *(Trello : **Fait**)*
 
 ### Sprint 2 — Médiation & Dashboard (`EPIC 2` & `EPIC 3`)
 * [ ] `US 2.1` Modale d'apaisement (Sas de rupture) sur fond flouté : choix **Quitter** / **5 s pour quitter** (max 2 essais) / **Code Parent** + compteur d'alertes de session (`ADR-010`)
@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique — 15 dernières entrées)
 
+* **01/12/2026** — `docs/epic1_core_shield.md`, `docs/progress.md`, `main`, `Trello SAFEVISION` : Clôture complète de l'**EPIC 1** — merge de `US 1.3` + `US 1.4` + bouclier multi-fenêtres dans `main` + push `origin`, passage de `US 1.3` et `US 1.4` dans **Fait** sur Trello, et rédaction du guide récapitulatif complet vulgarisé + technique de l'EPIC 1 (`docs/epic1_core_shield.md`).
 * **01/12/2026** — `agent/core/classifier.py`, `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Correction des faux positifs YouTube/Twitch webcam (`adult_suggestive` `0.858 → 0.001`, 8/8 captures réelles validées, `ADR-016`) + passage au **bouclier multi-fenêtres par capture unique/écran** (crop RAM Retina-safe, diff par fenêtre 0 ms si fixe, plafond 2 IA/tick round-robin, overlays indépendants avec découpage Z-order `QRegion`, 34/34 tests verts, `ADR-017`).
 * **01/12/2026** — `agent/shield/power_monitor.py`, `agent/shield/__init__.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.3` dans `main`, puis implémentation de l'**`US 1.4 - Mode Éco-veille`** sur `feat/us-1.4-eco-sleep` (détection native veille écran/verrouillage/session/inactivité macOS/Windows/Linux, suspension `0 % CPU` sans capture ni ONNX, éco-inactivité `0,5 FPS` sur écran fixe sans contourner la lecture vidéo, flag `--idle-timeout`, 32/32 tests verts, `ADR-015`).
 * **01/12/2026** — `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.2` dans `main` + push `origin` + passage `US 1.2` en **Fait** sur Trello, puis implémentation sur `feat/us-1.3-window-blur-overlay` du **floutage strict de la fenêtre active** (cross-platform CoreGraphics/Win32/xdotool, multi-écrans, suivi de déplacement, skip ONNX à 0 ms tant que l'image ne change pas, 26/26 tests verts) et documentation `ADR-014`.
@@ -89,5 +90,5 @@
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Valider en live `python main.py --model siglip2 --blur --idle-timeout 15 --debug` (verrouillage `Ctrl+Cmd+Q` → `[ECO-VEILLE] Capture et IA en pause (0 % CPU)` puis déverrouillage → `[REPRISE]`), fusionner `US 1.4` sur `main` et passer `US 1.4` en **Fait** sur Trello.
-2. Démarrer l'**EPIC 2** avec **`US 2.1` (Modale d'apaisement / Sas de rupture)** sur fond flouté plein écran (choix **Quitter** / **5 s pour quitter** max 2 essais / **Code Parent** + compteur d'alertes session selon `ADR-010`).
+1. Démarrer l'**EPIC 2** sur une nouvelle branche `feat/us-2.1-calming-modal` : implémenter la **Modale d'apaisement (Sas de rupture)** sur fond flouté plein écran (mute audio + pause IA 0 % CPU + choix **Quitter l'application** / **5 s pour quitter** max 2 essais / **Code PIN Parent** + compteur d'alertes de session selon `ADR-010`).
+2. Enchaîner sur **`US 2.2` — Déblocage par Code PIN parent** (pause 15 min, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent).
