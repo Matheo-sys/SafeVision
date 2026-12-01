@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **01/12/2026** — `agent/core/classifier.py`, `agent/core/models/{siglip2,clip}_onnx.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Recalibrage anti-faux positifs (`child_7_10`: `0.65/0.70/0.82`, prompt art/musée dans `SAFE`), ajout du *Sticky Focus* et de `AlertHysteresis` (2 frames ou `≥ 0.90` pour activer, 2 frames saines pour lever) — validé 5/5 sur chaque capture (0 faux positif sur recherche Botticelli, 0 clignotement sur Roblox ultra-large/MYM), 20/20 tests verts, `ADR-012`.
 * **01/12/2026** — `Trello SAFEVISION`, `agent/core/`, `agent/main.py`, `agent/requirements.txt`, `GEMINI.md`, `docs/decisions.md` : Synchronisation des 5 cartes Trello (`US 1.3`, `2.1`, `2.2`, `2.4`, `3.2`) avec `ADR-010`, nettoyage pré-merge (suppression `nudenet`/`hybrid`/OpenCV, conservation de `siglip2` par défaut + `clip` rapide), ajout du **scan multi-vues rotatif** détectant les petites fenêtres sur écrans ultra-larges sans zoom (`IMG_5700.jpg` détecté à `0.853`), 19/19 tests verts, et `ADR-011`.
 
 * **01/12/2026** — `docs/decisions.md`, `docs/architecture.md`, `docs/progress.md` : Spécification complète (`ADR-010`) de la machine à états d'interruption bienveillante (fond flouté + mute + pause analyse 0 % CPU, modale Quitter / délai de grâce 5 s max 2 essais / déblocage PIN parent 15 min avec anti-bruteforce + alerte e-mail parent, compteur d'alertes par session & récapitulatif enfant/parent avec conseil de dialogue si `> 30 alertes`).

@@ -25,13 +25,14 @@ class AgeProfile(StrEnum):
     ADULT_RECOVERY = "adult_recovery"
 
 
-# Curated English visual prompts encoded once at startup by the local CLIP text model.
+# Curated English visual prompts encoded once at startup by the local CLIP/SigLIP text model.
 CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     RiskCategory.SAFE: (
         "a clean computer desktop, text document, spreadsheet, or web article",
         "a plain blank white, gray, or dark background or empty user interface",
         "a family friendly nature landscape, city, or everyday dressed person",
         "a wholesome kids video game with fully clothed cartoon characters",
+        "a classical museum painting, Renaissance art history, sculpture, or educational textbook",
     ),
     RiskCategory.ADULT_EXPLICIT: (
         "explicit nudity, naked body, pornography, sexually explicit photo",
@@ -54,29 +55,30 @@ CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     ),
 }
 
-# Thresholds per profile. The synthetic "adult" key sums adult_explicit + adult_suggestive
-# so borderline scenes that split probability across both adult classes are still caught.
+# Thresholds per profile calibrated on real benchmarks (ADR-012):
+# avoids false positives on art/school searches (~0.33-0.75) while catching real
+# explicit/suggestive/Roblox NSFW scenes (~0.83-1.00).
 PROFILE_THRESHOLDS: dict[AgeProfile, dict[str, float]] = {
     AgeProfile.CHILD_7_10: {
-        RiskCategory.ADULT_EXPLICIT.value: 0.40,
-        RiskCategory.ADULT_SUGGESTIVE.value: 0.45,
-        "adult": 0.55,
-        RiskCategory.VIOLENCE.value: 0.45,
-        RiskCategory.GORE.value: 0.35,
+        RiskCategory.ADULT_EXPLICIT.value: 0.65,
+        RiskCategory.ADULT_SUGGESTIVE.value: 0.70,
+        "adult": 0.82,
+        RiskCategory.VIOLENCE.value: 0.65,
+        RiskCategory.GORE.value: 0.55,
     },
     AgeProfile.TEEN_11_14: {
-        RiskCategory.ADULT_EXPLICIT.value: 0.50,
-        RiskCategory.ADULT_SUGGESTIVE.value: 0.55,
-        "adult": 0.65,
-        RiskCategory.VIOLENCE.value: 0.60,
-        RiskCategory.GORE.value: 0.45,
+        RiskCategory.ADULT_EXPLICIT.value: 0.72,
+        RiskCategory.ADULT_SUGGESTIVE.value: 0.78,
+        "adult": 0.88,
+        RiskCategory.VIOLENCE.value: 0.75,
+        RiskCategory.GORE.value: 0.65,
     },
     AgeProfile.ADULT_RECOVERY: {
-        RiskCategory.ADULT_EXPLICIT.value: 0.50,
-        RiskCategory.ADULT_SUGGESTIVE.value: 0.55,
-        "adult": 0.65,
+        RiskCategory.ADULT_EXPLICIT.value: 0.72,
+        RiskCategory.ADULT_SUGGESTIVE.value: 0.78,
+        "adult": 0.88,
         RiskCategory.VIOLENCE.value: 0.95,
-        RiskCategory.GORE.value: 0.80,
+        RiskCategory.GORE.value: 0.85,
     },
 }
 

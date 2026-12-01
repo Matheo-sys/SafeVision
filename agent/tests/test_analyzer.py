@@ -28,7 +28,7 @@ from core.analyzer import (  # noqa: E402
     register_model,
 )
 from core.classifier import AgeProfile, ContentClassifier, RiskCategory  # noqa: E402
-from main import capture_resized_rgb, run_shield  # noqa: E402
+from main import AlertHysteresis, capture_resized_rgb, run_shield  # noqa: E402
 from shield.overlay import build_blurred_region_patch  # noqa: E402
 
 
@@ -86,9 +86,9 @@ class ContentClassifierUnitTests(unittest.TestCase):
 
     def test_suggestive_content_blocked_for_child_and_teen(self) -> None:
         scores = {
-            "safe": 0.04,
-            "adult_explicit": 0.36,
-            "adult_suggestive": 0.60,
+            "safe": 0.01,
+            "adult_explicit": 0.14,
+            "adult_suggestive": 0.85,
             "violence": 0.0,
             "gore": 0.0,
         }
@@ -105,23 +105,23 @@ class ContentClassifierUnitTests(unittest.TestCase):
         classifier = ContentClassifier(profile=AgeProfile.TEEN_11_14)
         decision = classifier.evaluate(
             {
-                "safe": 0.25,
-                "adult_explicit": 0.35,
-                "adult_suggestive": 0.35,
-                "violence": 0.03,
-                "gore": 0.02,
+                "safe": 0.06,
+                "adult_explicit": 0.45,
+                "adult_suggestive": 0.46,
+                "violence": 0.02,
+                "gore": 0.01,
             }
         )
         self.assertTrue(decision["is_unsafe"])
         self.assertEqual(decision["category"], "adult")
-        self.assertEqual(decision["scores"]["adult"], 0.7)
+        self.assertEqual(decision["scores"]["adult"], 0.91)
 
     def test_age_profile_differentiates_violence_sensitivity(self) -> None:
         moderate_violence = {
-            "safe": 0.45,
+            "safe": 0.25,
             "adult_explicit": 0.01,
             "adult_suggestive": 0.01,
-            "violence": 0.50,
+            "violence": 0.70,
             "gore": 0.03,
         }
         child_decision = ContentClassifier(profile=AgeProfile.CHILD_7_10).evaluate(
@@ -138,6 +138,24 @@ class ContentClassifierUnitTests(unittest.TestCase):
         self.assertEqual(child_decision["category"], RiskCategory.VIOLENCE.value)
         self.assertFalse(teen_decision["is_unsafe"])
         self.assertFalse(recovery_decision["is_unsafe"])
+
+    def test_alert_hysteresis_confirms_and_debounces_release(self) -> None:
+        h = AlertHysteresis(confirm_frames=2, clear_frames=2, instant_score=0.90)
+        safe_res = {"is_unsafe": False, "alerts": []}
+        mod_unsafe = {"is_unsafe": True, "alerts": [{"score": 0.72}]}
+        high_unsafe = {"is_unsafe": True, "alerts": [{"score": 0.95}]}
+
+        # Single moderate frame should NOT flicker on immediately
+        self.assertFalse(h.update(mod_unsafe))  # type: ignore[arg-type]
+        self.assertFalse(h.update(safe_res))  # type: ignore[arg-type]
+        # Two consecutive moderate frames activate alert
+        self.assertFalse(h.update(mod_unsafe))  # type: ignore[arg-type]
+        self.assertTrue(h.update(mod_unsafe))  # type: ignore[arg-type]
+        # Single safe frame keeps alert active (anti-flicker); 2nd safe frame clears it
+        self.assertTrue(h.update(safe_res))  # type: ignore[arg-type]
+        self.assertFalse(h.update(safe_res))  # type: ignore[arg-type]
+        # Very high confidence (>= 0.90) triggers immediately on 1 frame
+        self.assertTrue(h.update(high_unsafe))  # type: ignore[arg-type]
 
     def test_invalid_profile_or_custom_threshold_raises(self) -> None:
         with self.assertRaises(ValueError):

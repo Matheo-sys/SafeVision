@@ -24,6 +24,40 @@ INTERVAL: float = 1.0 / FPS
 MAX_CAPTURE_WIDTH: int = 960
 
 
+class AlertHysteresis:
+    """Confirm alerts before blurring and debounce release to eliminate flicker (ADR-010/012)."""
+
+    def __init__(
+        self,
+        confirm_frames: int = 2,
+        clear_frames: int = 2,
+        instant_score: float = 0.90,
+    ) -> None:
+        self.confirm_frames = confirm_frames
+        self.clear_frames = clear_frames
+        self.instant_score = instant_score
+        self.active: bool = False
+        self._unsafe_streak: int = 0
+        self._safe_streak: int = 0
+
+    def update(self, result: AnalysisResult) -> bool:
+        """Return True when the alert state should be active on screen."""
+        if result["is_unsafe"]:
+            self._safe_streak = 0
+            self._unsafe_streak += 1
+            top_score = float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
+            if self._unsafe_streak >= self.confirm_frames or top_score >= self.instant_score:
+                self.active = True
+        else:
+            self._unsafe_streak = 0
+            if self.active:
+                self._safe_streak += 1
+                if self._safe_streak >= self.clear_frames:
+                    self.active = False
+                    self._safe_streak = 0
+        return self.active
+
+
 def capture_resized_rgb(
     sct: Any,
     monitor: dict[str, int],
@@ -158,6 +192,8 @@ def run_shield_with_blur(
 
         def run(self) -> None:
             interval = 1.0 / fps
+            hysteresis = AlertHysteresis(confirm_frames=2, clear_frames=2, instant_score=0.90)
+            last_patches: list[BlurPatch] = []
             with mss.MSS() as sct:
                 monitor = sct.monitors[1]
                 while not self._stop_event.is_set():
@@ -181,17 +217,19 @@ def run_shield_with_blur(
                         self._stop_event.wait(interval)
                         continue
 
+                    should_blur = hysteresis.update(result)
                     print(_format_log_line(result, debug=debug), flush=True)
 
-                    patches: list[BlurPatch] = (
-                        [
-                            build_blurred_region_patch(frame_rgb, region)
-                            for region in result["regions"]
-                        ]
-                        if result["is_unsafe"]
-                        else []
-                    )
-                    self.patches_ready.emit(patches)
+                    if should_blur:
+                        if result["is_unsafe"] and result["regions"]:
+                            last_patches = [
+                                build_blurred_region_patch(frame_rgb, region)
+                                for region in result["regions"]
+                            ]
+                        self.patches_ready.emit(last_patches)
+                    else:
+                        last_patches = []
+                        self.patches_ready.emit([])
 
                     elapsed = time.perf_counter() - loop_start
                     self._stop_event.wait(max(0.0, interval - elapsed))

@@ -228,9 +228,12 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         start = time.perf_counter()
         if self.multi_view:
             focus_box = FOCUS_PROBE_VIEWS[self._probe_index]
-            self._probe_index = (self._probe_index + 1) % len(FOCUS_PROBE_VIEWS)
             evaluated = self._evaluate_boxes(img_rgb, [(0.0, 0.0, 1.0, 1.0), focus_box])
             decision = select_probe_decision([dec for _, dec in evaluated])
+            # Sticky focus: stay locked on the alerting view until it returns safe,
+            # avoiding strobe flicker when the next quadrant is empty wallpaper.
+            if not bool(decision["is_unsafe"]):
+                self._probe_index = (self._probe_index + 1) % len(FOCUS_PROBE_VIEWS)
         else:
             pixel_values = preprocess_siglip2_rgb(img_rgb)
             raw_scores = self._score_batch(pixel_values)[0]

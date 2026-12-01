@@ -226,6 +226,30 @@
   - Suite complète : **19/19 tests verts** en `0.598 s`.
 - **Conséquences & compromis :** Le batch de 2 vues double le coût de la passe de veille (~175 ms sur `siglip2`, ~50 ms sur `clip`), ce qui reste largement sous le budget de 500 ms (2 FPS) tout en éliminant l'angle mort des petites fenêtres et écrans ultra-larges.
 
+---
+
+## ADR-012 — Recalibrage anti-faux positifs, *Sticky Focus* & Hystérésis (`AlertHysteresis`)
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Lors des tests réels sur une recherche DuckDuckGo d'histoire de l'art (*La Naissance de Vénus*), deux comportements frustrants sont apparus :
+  1. Les anciens seuils (`0.40 / 0.45 / 0.55`) déclenchaient des faux positifs sur des tableaux de musée (`0.45–0.65`).
+  2. Le scan rotatif sautait au quadrant vide suivant (fond d'écran bleu) juste après une alerte, faisant disparaître puis réapparaître le floutage toutes les 0,5 s.
+  3. Rappel produit : le floutage par zones ne sert qu'au banc de test IA ; en production (`US 1.3`), le floutage portera sur toute la fenêtre/l'écran du processus avec modale (`ADR-010`).
+- **Options étudiées :**
+  1. Conserver les seuils bas (`0.40–0.55`) et filtrer uniquement par hystérésis.
+  2. Recalibrer les seuils sur la marge mesurée entre art/scolaire (`≤ 0.41`) et vrais contenus risqués (`≥ 0.83`), ajouter un prompt `SAFE` art/musée/scolaire, verrouiller la vue rotative sur l'alerte (*sticky focus*) et implémenter `AlertHysteresis` (réutilisable directement dans `US 1.3`).
+- **Décision retenue :**
+  - Ajout du prompt `SAFE` *« classical museum painting, Renaissance art history, sculpture, or educational textbook »* et recalibrage de `PROFILE_THRESHOLDS` dans [`agent/core/classifier.py`](../agent/core/classifier.py) (`child_7_10` : `0.65 / 0.70 / adult 0.82 / violence 0.65 / gore 0.55`).
+  - **Sticky Focus** dans `siglip2_onnx.py` et `clip_onnx.py` : tant qu'une vue rotative reste en alerte, la rotation reste verrouillée dessus et ne reprend qu'au retour à l'état sain.
+  - **`AlertHysteresis`** dans [`agent/main.py`](../agent/main.py) : confirmation sur **2 frames consécutives** (ou 1 frame `≥ 0.90`) avant activation, et levée uniquement après **2 frames saines consécutives**.
+- **Justification & mesures (5 ticks consécutifs sur `siglip2`, 20/20 tests verts) :**
+  - Recherche Art/Vénus (DuckDuckGo) : `[False, False, False, False, False]` (**0/5 faux positif**).
+  - Roblox NSFW ultra-large (sans zoom) : `[True, True, True, True, True]` (**5/5 stable, 0 clignotement**).
+  - Roblox Aperçu, MYM Galerie, MYM Profil : **`5/5 True`** chacun, stabilité complète.
+- **Conséquences & compromis :** Réduit drastiquement les faux positifs sur contenus scolaires/culturels tout en préparant `AlertHysteresis` comme brique directe de l'`US 1.3` (floutage plein écran / fenêtre du processus).
+
+
 
 
 
