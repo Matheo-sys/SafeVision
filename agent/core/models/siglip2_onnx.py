@@ -14,10 +14,12 @@ from PIL import Image
 from tokenizers import Tokenizer
 
 from ..base import (
+    FOCUS_PROBE_VIEWS,
     AnalysisResult,
     BaseAnalyzer,
     RegionBox,
     localize_quadtree_tight,
+    select_probe_decision,
 )
 from ..classifier import (
     CATEGORY_PROMPTS,
@@ -96,6 +98,7 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         custom_thresholds: Mapping[str, float] | None = None,
         localize: bool = True,
         max_quadtree_depth: int = 3,
+        multi_view: bool = True,
     ) -> None:
         self.classifier = ContentClassifier(
             profile=profile,
@@ -104,6 +107,8 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         self.categories: tuple[RiskCategory, ...] = tuple(CATEGORY_PROMPTS.keys())
         self.localize: bool = localize
         self.max_quadtree_depth: int = max_quadtree_depth
+        self.multi_view: bool = multi_view
+        self._probe_index: int = 0
 
         requested = (
             list(providers) if providers is not None else list(DEFAULT_PROVIDERS)
@@ -219,23 +224,29 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         )
 
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
-        """Analyze an in-memory RGB frame and localize tiny unsafe square(s) on alert."""
+        """Analyze an in-memory RGB frame using full + rotating focus view probe."""
         start = time.perf_counter()
-        pixel_values = preprocess_siglip2_rgb(img_rgb)
-        raw_scores = self._score_batch(pixel_values)[0]
-        decision = self.classifier.evaluate(raw_scores)
+        if self.multi_view:
+            focus_box = FOCUS_PROBE_VIEWS[self._probe_index]
+            self._probe_index = (self._probe_index + 1) % len(FOCUS_PROBE_VIEWS)
+            evaluated = self._evaluate_boxes(img_rgb, [(0.0, 0.0, 1.0, 1.0), focus_box])
+            decision = select_probe_decision([dec for _, dec in evaluated])
+        else:
+            pixel_values = preprocess_siglip2_rgb(img_rgb)
+            raw_scores = self._score_batch(pixel_values)[0]
+            decision = self.classifier.evaluate(raw_scores)
 
         regions: list[RegionBox] = []
-        if decision["is_unsafe"] and self.localize:
+        if bool(decision["is_unsafe"]) and self.localize:
             regions = self.localize_regions(img_rgb)
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
-            "is_unsafe": decision["is_unsafe"],
-            "category": decision["category"],
-            "alerts": decision["alerts"],
+            "is_unsafe": bool(decision["is_unsafe"]),
+            "category": str(decision["category"]),
+            "alerts": list(decision["alerts"]),  # type: ignore[arg-type]
             "regions": regions,
-            "scores": decision["scores"],
+            "scores": dict(decision["scores"]),  # type: ignore[arg-type]
             "inference_ms": round(elapsed_ms, 2),
             "model_name": self.model_name,
         }

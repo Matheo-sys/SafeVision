@@ -9,46 +9,42 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Banc de test multi-modèles (`--model clip|nudenet|hybrid`) + floutage ciblé uniquement sur les zones en alerte (`--blur` via PySide6 cross-platform Win/Mac/Linux).
-* **User Story cible :** `1.1.2` / `1.2.1` — Validation comparative des modèles IA locaux et floutage localisé temps réel.
-* **Statut :** Architecture pluggable multi-modèles et overlay de floutage ciblé PySide6 implémentés sur `feat/us-1.1.2-content-categorization`, prêts pour les tests visuels live.
+* **Tâche active :** Validation finale et merge de l'US `1.2` (`feat/us-1.1.2-content-categorization`) dans `main`, puis implémentation complète de la carte Trello `En cours` : **`US 1.3 - Floutage instantané (Overlay)`** (fond flouté plein écran + hystérésis + pause analyse 0 % CPU selon `ADR-010`).
+* **User Story cible (Trello) :** `US 1.3 - Floutage instantané (Overlay)`.
+* **Statut :** Cartes Trello synchronisées (`US 1.3`, `2.1`, `2.2`, `2.4`, `3.2`), base de code IA nettoyée (`siglip2` par défaut + `clip` rapide, zéro NudeNet/OpenCV), scan multi-vues validé sur écran ultra-large (19/19 tests verts).
 
 ---
 
-## 2. Suivi du Backlog (Sync Trello)
+## 2. Suivi du Backlog (Sync Trello — `SAFEVISION`)
 
-### Sprint 1 — Core Shield (`EPIC 1 : Agent Protection IA`)
-* [ ] `0.0` Initialisation du monorepo (`apps/api`, `apps/web`, `infra/`) & environnement Docker *(dossier `agent/` initialisé en Python 3.13)*
-* [x] `1.1.1` US : Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX (< 50 ms, < 5 % CPU)
-* [x] `1.1.2` US : Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge
-* [ ] `1.2.1` US : Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran) + hystérésis anti-faux positif + pause analyse (0 % CPU) sur alerte *(voir `ADR-010`)*
-* [ ] `1.2.2` US : Blocage temporaire du son système dès l'affichage du flou + modale
-* [ ] `1.3.1` US : Mode Éco-veille (suspension IA à 0 % CPU si écran inactif/verrouillé)
+### Sprint 1 — Core Shield (`EPIC 1 : Agent de Protection IA`)
+* [x] `US 1.1` Capture vidéo optimisée (2–4 FPS, < 5 % CPU) *(Trello : **Fait**)*
+* [x] `US 1.2` Inférence IA Locale ONNX (`siglip2` par défaut + `clip` rapide, catégorisation multi-risques par âge, scan multi-vues ultra-large) *(Trello : **Test**)*
+* [ ] `US 1.3` Floutage instantané (Overlay `PySide6` plein écran, hystérésis anti-faux positif, mute audio + pause analyse 0 % CPU — `ADR-010`) *(Trello : **En cours**)*
+* [ ] `US 1.4` Mode Éco-veille (suspension IA à 0 % CPU si écran inactif/verrouillé) *(Trello : **À faire**)*
 
 ### Sprint 2 — Médiation & Dashboard (`EPIC 2` & `EPIC 3`)
-* [ ] `2.1.1` US : Modale de pause bienveillante (*"Oups ! Faisons une petite pause"*) sur fond flouté : choix **Quitter** (onglet navigateur / processus protégé), **5 s pour quitter** (max 2 essais, coupure uniquement si alerte persiste à `T+5s`) + compteur d'alertes de session *(voir `ADR-010`)*
-* [ ] `2.1.2` US : Exercice de respiration guidée (60 s)
-* [ ] `2.2.1` US : Quiz d'ouverture de session
-* [ ] `2.2.2` US : Sas de fermeture (alerte T-5 min + quiz de sortie + récap bienveillant de session & étoiles)
-* [ ] `2.3.1` US : Déblocage faux positif **15 min** via Code PIN parent (hash local, réactivation anticipée, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent) *(voir `ADR-010`)*
-* [ ] `3.1.1` US : CRUD profils enfants + calcul automatique sensibilité IA
-* [ ] `3.1.2` US : Gestion du PIN Maître administrateur (hashé)
-* [ ] `3.2.1` US : Statistiques temps d'écran (Dashboard Parent)
-* [ ] `3.2.2` US : Journal d'incidents 100 % texte (zéro capture stockée) + récapitulatif de session (`alert_count` + conseil de dialogue si `> 30 alertes`) + alerte e-mail bruteforce PIN
-* [ ] `3.3.1` US : Configuration des thématiques de quiz par profil
+* [ ] `US 2.1` Modale d'apaisement (Sas de rupture) sur fond flouté : choix **Quitter** / **5 s pour quitter** (max 2 essais) / **Code Parent** + compteur d'alertes de session (`ADR-010`)
+* [ ] `US 2.2` Déblocage par le parent (Code PIN) : pause **15 min**, réactivation anticipée, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent (`ADR-010`)
+* [ ] `US 2.3` Quiz d'ouverture de session
+* [ ] `US 2.4` Sas de fermeture (Quiz de sortie + récap bienveillant enfant & étoiles)
+* [ ] `US 3.1` Création de profils Enfants + sensibilité IA par âge
+* [ ] `US 3.2` Journal de bord (Privacy-Friendly, 0 image) + récap session (`alert_count` + conseil de dialogue si `> 30 alertes`) + alerte e-mail bruteforce PIN
+* [ ] `US 3.3` Configuration des Thématiques de Quiz
 
-### Sprint 3 — Déploiement TV, SafeRecovery & Bêta (`EPIC 4` & `EPIC 5`)
-* [ ] `4.1.1` US : Minuterie anti-impulsion (Mode SafeRecovery)
-* [ ] `4.2.1` US : Module de cohérence cardiaque adulte
-* [ ] `4.3.1` US : Bilan mensuel d'hygiène numérique
-* [ ] `5.1.1` US : Packaging installeurs Desktop (`.exe` Windows / `.dmg` macOS)
-* [ ] `5.1.2` US : Portail Web TV & appairage par scan QR Code
-* [ ] `5.2.1` US : Intégration abonnements SaaS Stripe (`Free`, `Family`, `Premium`)
-* [ ] `5.3.1` US : Mises à jour silencieuses OTA (modèles `.onnx` & packs quiz `.json` avec SHA-256)
+### Sprint 3 — SafeRecovery, Déploiement TV & SaaS (`EPIC 4` & `EPIC 5`)
+* [ ] `US 4.1` Minuterie anti-impulsion (Mode SafeRecovery + cohérence cardiaque)
+* [ ] `US 4.2` Bilan d'hygiène numérique
+* [ ] `US 5.1` Déploiement multi-plateformes (`.exe` Windows / `.dmg` macOS / Linux)
+* [ ] `US 5.2` Synchronisation par QR Code (Web TV / Desktop)
+* [ ] `US 5.3` Souscription Stripe (SaaS : `Free`, `Family`, `Premium`)
+* [ ] `US 5.4` Mises à jour silencieuses OTA (modèles `.onnx` & packs quiz `.json` avec SHA-256)
 
 ---
 
 ## 3. Fait récemment (Trace chronologique)
+
+* **01/12/2026** — `Trello SAFEVISION`, `agent/core/`, `agent/main.py`, `agent/requirements.txt`, `GEMINI.md`, `docs/decisions.md` : Synchronisation des 5 cartes Trello (`US 1.3`, `2.1`, `2.2`, `2.4`, `3.2`) avec `ADR-010`, nettoyage pré-merge (suppression `nudenet`/`hybrid`/OpenCV, conservation de `siglip2` par défaut + `clip` rapide), ajout du **scan multi-vues rotatif** détectant les petites fenêtres sur écrans ultra-larges sans zoom (`IMG_5700.jpg` détecté à `0.853`), 19/19 tests verts, et `ADR-011`.
 
 * **01/12/2026** — `docs/decisions.md`, `docs/architecture.md`, `docs/progress.md` : Spécification complète (`ADR-010`) de la machine à états d'interruption bienveillante (fond flouté + mute + pause analyse 0 % CPU, modale Quitter / délai de grâce 5 s max 2 essais / déblocage PIN parent 15 min avec anti-bruteforce + alerte e-mail parent, compteur d'alertes par session & récapitulatif enfant/parent avec conseil de dialogue si `> 30 alertes`).
 * **30/11/2026** — `agent/core/base.py`, `agent/shield/overlay.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Passage au **Quadtree multi-zones adaptatif** (`max_branches=4`, fusion alignée par arête sans coutures collées, zoom `12,5 % × 12,5 %` sur chaque zone isolée et couverture complète des galeries multi-images, marge `2 px` dans l'overlay) + documentation `ADR-009`.

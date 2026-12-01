@@ -21,7 +21,7 @@ from shield.overlay import BlurPatch, LocalizedBlurOverlay, build_blurred_region
 
 FPS: int = 2
 INTERVAL: float = 1.0 / FPS
-MAX_CAPTURE_WIDTH: int = 640
+MAX_CAPTURE_WIDTH: int = 960
 
 
 def capture_resized_rgb(
@@ -58,7 +58,7 @@ def _format_log_line(result: AnalysisResult, debug: bool) -> str:
 
 
 def run_shield(
-    model_name: str = "clip",
+    model_name: str = "siglip2",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     fps: int = FPS,
     max_iterations: int | None = None,
@@ -108,7 +108,7 @@ def run_shield(
 
 
 def run_shield_with_blur(
-    model_name: str = "clip",
+    model_name: str = "siglip2",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     fps: int = FPS,
     debug: bool = False,
@@ -247,8 +247,8 @@ def main() -> None:
         "--model",
         type=str,
         choices=available_models,
-        default="clip",
-        help=f"Modèle IA local à utiliser ({', '.join(available_models)} ; défaut: clip)",
+        default="siglip2" if "siglip2" in available_models else available_models[0],
+        help=f"Modèle IA local à utiliser ({', '.join(available_models)} ; défaut: siglip2)",
     )
     parser.add_argument(
         "--profile",

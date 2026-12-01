@@ -134,6 +134,27 @@ def merge_overlapping_regions(
     ]
 
 
+# Rotating focus views paired with full-screen in a single batch=2 probe.
+# Catches small windows on large or ultra-wide (21:9) monitors without zooming.
+FOCUS_PROBE_VIEWS: tuple[tuple[float, float, float, float], ...] = (
+    (0.20, 0.15, 0.60, 0.70),  # Center window area (checked first)
+    (0.00, 0.00, 0.50, 0.50),  # Top-left quadrant
+    (0.50, 0.00, 0.50, 0.50),  # Top-right quadrant
+    (0.00, 0.50, 0.50, 0.50),  # Bottom-left quadrant
+    (0.50, 0.50, 0.50, 0.50),  # Bottom-right quadrant
+)
+
+
+def select_probe_decision(
+    decisions: Sequence[Mapping[str, object]],
+) -> Mapping[str, object]:
+    """Pick the highest-risk unsafe decision across probe views, or full-frame if all safe."""
+    unsafe = [d for d in decisions if bool(d["is_unsafe"])]
+    if unsafe:
+        return max(unsafe, key=_decision_max_risk)
+    return decisions[0]
+
+
 def subdivide_box(
     x: float,
     y: float,

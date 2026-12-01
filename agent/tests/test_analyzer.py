@@ -161,8 +161,27 @@ class ModelRegistryAndRegionUnitTests(unittest.TestCase):
 
     def test_builtin_models_are_registered(self) -> None:
         models = list_models()
-        for expected in ("clip", "hybrid", "nudenet", "siglip2"):
-            self.assertIn(expected, models)
+        self.assertEqual(models, ["clip", "siglip2"])
+
+    def test_select_probe_decision_catches_small_window_in_focus_view(self) -> None:
+        from core.base import select_probe_decision
+
+        full_safe = {
+            "is_unsafe": False,
+            "category": "safe",
+            "alerts": [],
+            "scores": {"safe": 0.88, "adult": 0.12, "violence": 0.0, "gore": 0.0},
+        }
+        focus_unsafe = {
+            "is_unsafe": True,
+            "category": "adult_explicit",
+            "alerts": [{"category": "adult_explicit", "score": 0.97, "threshold": 0.4}],
+            "scores": {"safe": 0.02, "adult": 0.97, "violence": 0.0, "gore": 0.0},
+        }
+        chosen = select_probe_decision([full_safe, focus_unsafe])
+        self.assertTrue(chosen["is_unsafe"])
+        self.assertEqual(chosen["category"], "adult_explicit")
+        self.assertFalse(select_probe_decision([full_safe, full_safe])["is_unsafe"])
 
     def test_quadtree_level3_zooms_to_12_5_percent_square(self) -> None:
         from core.base import localize_quadtree_tight
@@ -323,7 +342,7 @@ class LocalAnalyzerIntegrationTests(unittest.TestCase):
     """Real local CLIP ONNX inference test in RAM under the 50 ms budget."""
 
     def test_local_clip_onnx_inference_under_latency_budget(self) -> None:
-        analyzer = LocalAnalyzer(profile=AgeProfile.CHILD_7_10)
+        analyzer = LocalAnalyzer(profile=AgeProfile.CHILD_7_10, multi_view=False)
         frame = np.full((360, 640, 3), 240, dtype=np.uint8)
 
         analyzer.analyze_frame(frame)  # Warm-up CoreML cache

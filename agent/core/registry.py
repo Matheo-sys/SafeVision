@@ -30,7 +30,7 @@ def list_models() -> list[str]:
 
 
 def create_analyzer(
-    model_name: str = "clip",
+    model_name: str = "siglip2",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     **kwargs: Any,
 ) -> BaseAnalyzer:

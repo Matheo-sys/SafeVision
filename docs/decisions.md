@@ -204,6 +204,29 @@
 - **Justification & mesures :** Respecte les 4 invariants de `GEMINI.md` : Privacy by Design (zéro image enregistrée ou envoyée), Éco-conception (0 % CPU pendant la modale et les 15 min de pause), Sécurité OWASP (PIN hashé + anti-bruteforce + notification mail), Bienveillance UX (responsabilisation par les 5 s + dialogue parent/enfant).
 - **Conséquences & compromis :** Nécessite une gestion multi-OS propre (Win/Mac/Linux) pour identifier le processus au premier plan, fermer un onglet navigateur sans tuer tout le navigateur, et couper/rétablir le son système (US `1.2.1` / `1.2.2`). L'envoi de l'e-mail anti-bruteforce sera branché côté Backend API lors du Sprint 2 (stocké en file locale SQLite si hors-ligne).
 
+---
+
+## ADR-011 — Nettoyage pré-merge (`siglip2` par défaut + `clip` rapide) & Scan multi-vues rotatif (écrans ultra-larges / petites fenêtres)
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Avant de fusionner `feat/us-1.1.2-content-categorization` dans `main`, deux constats terrain devaient être réglés :
+  1. Nettoyer le code expérimental (`nudenet`, `hybrid`, dépendances `nudenet`/`opencv-python-headless`, fonctions dupliquées dans `clip_onnx.py`) pour ne conserver que les modèles les plus fiables.
+  2. Sur un **écran ultra-large (~21:9)**, une petite fenêtre affichant une image problématique (`IMG_5700.jpg`, ~12 % de la surface totale) n'était détectée qu'une fois zoomée car le redimensionnement global `224×224` noyait la fenêtre dans 85 % de fond d'écran (`adult = 0.136`).
+- **Options étudiées :**
+  1. Garder tous les prototypes (`nudenet`, `hybrid`, `clip`, `siglip2`) et n'analyser que la frame globale `1×`.
+  2. Retirer `nudenet` et `hybrid`, passer **`siglip2` par défaut** (en gardant `clip` en mode rapide `< 30 ms`), et ajouter un **scan multi-vues rotatif** en un seul batch de 2 (`full` + 1 vue zoomée tournante : `centre → TL → TR → BL → BR`).
+- **Décision retenue :**
+  - Suppression de `agent/core/models/nudenet_onnx.py` et `agent/core/models/hybrid_onnx.py`, retrait de `nudenet` et `opencv-python-headless` de `agent/requirements.txt` (pile 100 % ONNX pure + `PySide6`).
+  - Registre épuré à nos **2 meilleurs modèles ONNX** : **`siglip2`** par défaut (meilleure précision et zéro faux positif) et **`clip`** en alternative rapide (`--model clip`).
+  - Ajout de `FOCUS_PROBE_VIEWS` et `select_probe_decision` dans [`agent/core/base.py`](../agent/core/base.py), activés par défaut (`multi_view=True`) dans `siglip2` et `clip`, avec `MAX_CAPTURE_WIDTH = 960` dans `agent/main.py` pour garder des crops nets sur écrans ultra-larges.
+- **Justification & mesures :**
+  - Sur la capture réelle ultra-large `IMG_5700.jpg` **sans zoom** : `siglip2` passe de `0.136` (manqué) à **`adult_explicit = 0.853–0.975`** dès le 1er tick (`unsafe=True`), et `clip` passe également en `unsafe=True` (`340 ms`).
+  - Sur écran sain : **0 faux positif** sur les 6 vues (`safe = 0.957–0.997` sur `siglip2`).
+  - Suite complète : **19/19 tests verts** en `0.598 s`.
+- **Conséquences & compromis :** Le batch de 2 vues double le coût de la passe de veille (~175 ms sur `siglip2`, ~50 ms sur `clip`), ce qui reste largement sous le budget de 500 ms (2 FPS) tout en éliminant l'angle mort des petites fenêtres et écrans ultra-larges.
+
+
 
 
 

@@ -14,10 +14,12 @@ from PIL import Image
 from tokenizers import Tokenizer
 
 from ..base import (
+    FOCUS_PROBE_VIEWS,
     AnalysisResult,
     BaseAnalyzer,
     RegionBox,
     localize_quadtree_tight,
+    select_probe_decision,
 )
 from ..classifier import (
     CATEGORY_PROMPTS,
@@ -138,96 +140,9 @@ def generate_grid_tiles(
     return tiles
 
 
-def _merge_aligned_regions(regions: Sequence[RegionBox]) -> list[RegionBox]:
-    """Merge only exact edge-aligned adjacent tiles (never inflate L-shapes/diagonals)."""
-    boxes = [dict(r) for r in regions]
-    eps = 0.005
-    merged = True
-    while merged:
-        merged = False
-        result: list[dict[str, object]] = []
-        used = [False] * len(boxes)
-
-        for i in range(len(boxes)):
-            if used[i]:
-                continue
-            cur = boxes[i]
-            used[i] = True
-            ax, ay, aw, ah = float(cur["x"]), float(cur["y"]), float(cur["w"]), float(cur["h"])
-            best_score = float(cur["score"])
-            best_cat = str(cur["category"])
-
-            for j in range(i + 1, len(boxes)):
-                if used[j]:
-                    continue
-                o = boxes[j]
-                bx, by, bw, bh = float(o["x"]), float(o["y"]), float(o["w"]), float(o["h"])
-
-                # Same row, horizontally touching
-                same_row = abs(ay - by) <= eps and abs(ah - bh) <= eps
-                touch_h = abs((ax + aw) - bx) <= eps or abs((bx + bw) - ax) <= eps
-
-                # Same column, vertically touching
-                same_col = abs(ax - bx) <= eps and abs(aw - bw) <= eps
-                touch_v = abs((ay + ah) - by) <= eps or abs((by + bh) - ay) <= eps
-
-                if (same_row and touch_h) or (same_col and touch_v):
-                    nx1 = min(ax, bx)
-                    ny1 = min(ay, by)
-                    nx2 = max(ax + aw, bx + bw)
-                    ny2 = max(ay + ah, by + bh)
-                    ax, ay, aw, ah = nx1, ny1, nx2 - nx1, ny2 - ny1
-                    if float(o["score"]) > best_score:
-                        best_score = float(o["score"])
-                        best_cat = str(o["category"])
-                    used[j] = True
-                    merged = True
-
-            result.append(
-                {
-                    "x": round(ax, 4),
-                    "y": round(ay, 4),
-                    "w": round(aw, 4),
-                    "h": round(ah, 4),
-                    "category": best_cat,
-                    "score": round(best_score, 3),
-                }
-            )
-        boxes = result
-
-    return [
-        {
-            "x": float(b["x"]),
-            "y": float(b["y"]),
-            "w": float(b["w"]),
-            "h": float(b["h"]),
-            "category": str(b["category"]),
-            "score": float(b["score"]),
-        }
-        for b in boxes
-    ]
-
-
-def _subdivide_box(
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-) -> list[tuple[float, float, float, float]]:
-    """Split a normalized box into four equal 2x2 sub-tiles."""
-    hw = w / 2.0
-    hh = h / 2.0
-    return [
-        (x, y, hw, hh),
-        (x + hw, y, hw, hh),
-        (x, y + hh, hw, hh),
-        (x + hw, y + hh, hw, hh),
-    ]
-
-
 @register_model("clip")
 class ClipOnnxAnalyzer(BaseAnalyzer):
-    """CLIP ViT-B/32 ONNX analyzer with localized tile scoring on alert."""
+    """CLIP ViT-B/32 ONNX analyzer with multi-view probing and localized quadtree."""
 
     model_name = "clip"
 
@@ -238,7 +153,7 @@ class ClipOnnxAnalyzer(BaseAnalyzer):
         model_dir: Path | str | None = None,
         custom_thresholds: Mapping[str, float] | None = None,
         localize: bool = True,
-        grid_size: tuple[int, int] = (3, 2),
+        multi_view: bool = True,
     ) -> None:
         self.classifier = ContentClassifier(
             profile=profile,
@@ -246,7 +161,8 @@ class ClipOnnxAnalyzer(BaseAnalyzer):
         )
         self.categories: tuple[RiskCategory, ...] = tuple(CATEGORY_PROMPTS.keys())
         self.localize: bool = localize
-        self.grid_size: tuple[int, int] = grid_size
+        self.multi_view: bool = multi_view
+        self._probe_index: int = 0
 
         requested = (
             list(providers) if providers is not None else list(DEFAULT_PROVIDERS)
@@ -373,23 +289,29 @@ class ClipOnnxAnalyzer(BaseAnalyzer):
         )
 
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
-        """Analyze an in-memory RGB frame and localize unsafe zones only on alert."""
+        """Analyze an in-memory RGB frame using full + rotating focus view probe."""
         start = time.perf_counter()
-        pixel_values = preprocess_rgb_frame(img_rgb)
-        raw_scores = self._score_batch(pixel_values)[0]
-        decision = self.classifier.evaluate(raw_scores)
+        if self.multi_view:
+            focus_box = FOCUS_PROBE_VIEWS[self._probe_index]
+            self._probe_index = (self._probe_index + 1) % len(FOCUS_PROBE_VIEWS)
+            evaluated = self._evaluate_boxes(img_rgb, [(0.0, 0.0, 1.0, 1.0), focus_box])
+            decision = select_probe_decision([dec for _, dec in evaluated])
+        else:
+            pixel_values = preprocess_rgb_frame(img_rgb)
+            raw_scores = self._score_batch(pixel_values)[0]
+            decision = self.classifier.evaluate(raw_scores)
 
         regions: list[RegionBox] = []
-        if decision["is_unsafe"] and self.localize:
+        if bool(decision["is_unsafe"]) and self.localize:
             regions = self.localize_regions(img_rgb)
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
-            "is_unsafe": decision["is_unsafe"],
-            "category": decision["category"],
-            "alerts": decision["alerts"],
+            "is_unsafe": bool(decision["is_unsafe"]),
+            "category": str(decision["category"]),
+            "alerts": list(decision["alerts"]),  # type: ignore[arg-type]
             "regions": regions,
-            "scores": decision["scores"],
+            "scores": dict(decision["scores"]),  # type: ignore[arg-type]
             "inference_ms": round(elapsed_ms, 2),
             "model_name": self.model_name,
         }
