@@ -179,5 +179,31 @@
   - Validé par test unitaire sur 2 zones opposées (`(0.10, 0.10)` et `(0.85, 0.85)`) retournant bien 2 boîtes distinctes.
 - **Conséquences & compromis :** Sur une galerie très dense, la passe de localisation sur alerte traite jusqu'à 12–16 tuiles (très fluide sur `clip` ~500 ms, plus lent sur `siglip2` ~1,5 s ; écran sain reste inchangé à 1 passe unique).
 
+---
+
+## ADR-010 — Machine à états de l'interruption bienveillante, délai 5 s, PIN 15 min & récapitulatif de session
+- **Date :** 01/12/2026
+- **Statut :** Validée (spécification cible pour US `1.2.1`, `1.2.2`, `2.1.1`, `2.2.2`, `2.3.1`, `3.2.2`)
+- **Périmètre :** `agent`, `api`, `web`, `docs`
+- **Contexte :** Définir le comportement complet de protection côté enfant lorsqu'une alerte visuelle est confirmée, afin d'éviter autant la coupure brutale punitive que les boucles infinies CPU ou la frustration liée aux faux positifs (ex. devoirs scolaires), tout en donnant au parent des signaux de médiation utiles sans jamais stocker d'image.
+- **Options étudiées :**
+  1. Floutage passif en continu sans interaction (ne règle pas la sortie du contenu et consomme du CPU en continu).
+  2. Coupure immédiate du processus (punitif, risque de perte de travail/onglets scolaires et de conflits).
+  3. **Machine à états bienveillante avec pause de l'analyse, choix guidé (quitter / 5 s / PIN 15 min), sécurité anti-bruteforce et compteur de session.**
+- **Décision retenue :**
+  - **Hystérésis anti-faux positif :** déclenchement après **2 frames consécutives** en alerte (~0,5–1 s à 2 FPS) ou **1 frame à très haute confiance (`≥ 0.85`)**.
+  - **État `ALERT_PAUSED` (0 % CPU) :** dès l'alerte confirmée, **fond flouté plein écran** + **coupure temporaire du son système** (US `1.2.2`) + **arrêt immédiat de la boucle d'analyse** jusqu'au choix utilisateur + **modale centrée bienveillante** (US `2.1.1`) offrant 3 choix :
+    1. **« Quitter » :** ferme proprement l'application au premier plan (fermeture d'onglet `Cmd+W`/`Ctrl+W` prioritaire sur les navigateurs pour préserver les onglets de devoirs ; `SIGTERM` puis `SIGKILL` pour les apps/jeux ; **liste protégée système** interdisant de tuer `Finder`, `Dock`, `WindowServer`, `explorer.exe`, `SafeVision`), puis reprise de `MONITORING`.
+    2. **« 5 s pour quitter » (`GRACE_5S`) :** retire le flou pendant **5 s** avec un compte à rebours discret en coin d'écran et observe silencieusement sans agir. À `T + 5 s`, si l'écran est redevenu sain → aucune coupure et reprise de `MONITORING` (auto-régulation valorisée) ; si une alerte est toujours remontée à `T + 5 s` → coupure automatique de l'onglet/processus. **Anti-abus :** limité à **2 essais « 5 s » consécutifs** (au 3e essai sans retour au calme, seuls « Quitter » et « Code Parent » restent disponibles).
+    3. **« Débloquer 15 min (Code Parent) » (`PARENT_BYPASS_15M`, US `2.3.1`) :** saisie du PIN parent (vérifié via hash local Argon2/Bcrypt) mettant l'analyse en pause pendant **15 minutes** (ex. exposé, SVT, faux positif), avec pastille discrète permettant une réactivation anticipée par le parent.
+  - **Sécurité anti-bruteforce PIN + alerte e-mail parent :** après **3 codes PIN erronés**, verrouillage de la saisie pendant **60 s** et émission d'un événement anonymisé `pin_bruteforce_attempt` vers l'API déclenchant un **e-mail d'alerte au parent**.
+  - **Mémoire du compteur d'alertes & récapitulatif de fin de session (US `2.2.2` & `3.2.2`) :**
+    - Comptabilisation en mémoire (puis synchronisation JSON anonymisée) du nombre total d'alertes par session, réparti par catégorie, avec nombre de sorties autonomes (« 5 s ») et de déblocages PIN.
+    - **Côté enfant (fin de session) :** récapitulatif positif valorisant ses bons réflexes (étoiles).
+    - **Côté parent (Dashboard) :** synthèse par session avec **conseil de dialogue bienveillant** en cas de volume anormal (ex. `> 30 alertes` sur une session → suggestion de discuter calmement avec l'enfant, sans jamais afficher d'image).
+- **Justification & mesures :** Respecte les 4 invariants de `GEMINI.md` : Privacy by Design (zéro image enregistrée ou envoyée), Éco-conception (0 % CPU pendant la modale et les 15 min de pause), Sécurité OWASP (PIN hashé + anti-bruteforce + notification mail), Bienveillance UX (responsabilisation par les 5 s + dialogue parent/enfant).
+- **Conséquences & compromis :** Nécessite une gestion multi-OS propre (Win/Mac/Linux) pour identifier le processus au premier plan, fermer un onglet navigateur sans tuer tout le navigateur, et couper/rétablir le son système (US `1.2.1` / `1.2.2`). L'envoi de l'e-mail anti-bruteforce sera branché côté Backend API lors du Sprint 2 (stocké en file locale SQLite si hors-ligne).
+
+
 
 

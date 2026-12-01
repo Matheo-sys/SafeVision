@@ -3,7 +3,7 @@
 > **Règle de mise à jour (pour Antigravity) :** À la fin de chaque tâche validée, mets à jour la section *En cours*, ajoute une ligne datée dans *Fait récemment* (garde les 15 dernières entrées max), résume toute nouvelle décision ci-dessous **et documente-la en détail (`ADR-XXX`) dans [`docs/decisions.md`](./decisions.md)**, puis précise la *Prochaine étape*.
 
 * **Sprint actif :** Sprint 1 — Core Shield (Mois 1 : Agent Desktop & IA Locale)
-* **Dernière mise à jour :** 30/11/2026
+* **Dernière mise à jour :** 01/12/2026
 
 ---
 
@@ -21,20 +21,20 @@
 * [ ] `0.0` Initialisation du monorepo (`apps/api`, `apps/web`, `infra/`) & environnement Docker *(dossier `agent/` initialisé en Python 3.13)*
 * [x] `1.1.1` US : Capture d'écran optimisée (2–4 FPS) & inférence locale ONNX (< 50 ms, < 5 % CPU)
 * [x] `1.1.2` US : Catégorisation des contenus (`violence`, `gore`, `adult`) selon les seuils d'âge
-* [ ] `1.2.1` US : Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran)
-* [ ] `1.2.2` US : Blocage temporaire du son système si détection critique
+* [ ] `1.2.1` US : Overlay de floutage instantané (0 ms, compatible jeux 3D / plein écran) + hystérésis anti-faux positif + pause analyse (0 % CPU) sur alerte *(voir `ADR-010`)*
+* [ ] `1.2.2` US : Blocage temporaire du son système dès l'affichage du flou + modale
 * [ ] `1.3.1` US : Mode Éco-veille (suspension IA à 0 % CPU si écran inactif/verrouillé)
 
 ### Sprint 2 — Médiation & Dashboard (`EPIC 2` & `EPIC 3`)
-* [ ] `2.1.1` US : Modale de pause bienveillante (*"Oups ! Faisons une petite pause"*)
+* [ ] `2.1.1` US : Modale de pause bienveillante (*"Oups ! Faisons une petite pause"*) sur fond flouté : choix **Quitter** (onglet navigateur / processus protégé), **5 s pour quitter** (max 2 essais, coupure uniquement si alerte persiste à `T+5s`) + compteur d'alertes de session *(voir `ADR-010`)*
 * [ ] `2.1.2` US : Exercice de respiration guidée (60 s)
 * [ ] `2.2.1` US : Quiz d'ouverture de session
-* [ ] `2.2.2` US : Sas de fermeture (alerte T-5 min + quiz de sortie + étoiles)
-* [ ] `2.3.1` US : Déblocage faux positif via Code PIN parent
+* [ ] `2.2.2` US : Sas de fermeture (alerte T-5 min + quiz de sortie + récap bienveillant de session & étoiles)
+* [ ] `2.3.1` US : Déblocage faux positif **15 min** via Code PIN parent (hash local, réactivation anticipée, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent) *(voir `ADR-010`)*
 * [ ] `3.1.1` US : CRUD profils enfants + calcul automatique sensibilité IA
 * [ ] `3.1.2` US : Gestion du PIN Maître administrateur (hashé)
 * [ ] `3.2.1` US : Statistiques temps d'écran (Dashboard Parent)
-* [ ] `3.2.2` US : Journal d'incidents 100 % texte (zéro capture stockée)
+* [ ] `3.2.2` US : Journal d'incidents 100 % texte (zéro capture stockée) + récapitulatif de session (`alert_count` + conseil de dialogue si `> 30 alertes`) + alerte e-mail bruteforce PIN
 * [ ] `3.3.1` US : Configuration des thématiques de quiz par profil
 
 ### Sprint 3 — Déploiement TV, SafeRecovery & Bêta (`EPIC 4` & `EPIC 5`)
@@ -50,6 +50,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **01/12/2026** — `docs/decisions.md`, `docs/architecture.md`, `docs/progress.md` : Spécification complète (`ADR-010`) de la machine à états d'interruption bienveillante (fond flouté + mute + pause analyse 0 % CPU, modale Quitter / délai de grâce 5 s max 2 essais / déblocage PIN parent 15 min avec anti-bruteforce + alerte e-mail parent, compteur d'alertes par session & récapitulatif enfant/parent avec conseil de dialogue si `> 30 alertes`).
 * **30/11/2026** — `agent/core/base.py`, `agent/shield/overlay.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Passage au **Quadtree multi-zones adaptatif** (`max_branches=4`, fusion alignée par arête sans coutures collées, zoom `12,5 % × 12,5 %` sur chaque zone isolée et couverture complète des galeries multi-images, marge `2 px` dans l'overlay) + documentation `ADR-009`.
 * **30/11/2026** — `agent/core/models/siglip2_onnx.py`, `agent/core/base.py`, `agent/shield/overlay.py`, `agent/main.py`, `docs/decisions.md` : Ajout du plugin **Google SigLIP 2 ONNX** (`--model siglip2`, `safe=0.993` sur écran sain, `adult=0.970` sur Roblox NSFW, `0.994` sur MYM, ~92 ms sur CoreML), factorisation du **Quadtree 3 niveaux (`12,5 % × 12,5 %`)**, bordure nette + option `--box-only`, et documentation `ADR-008`.
 * **30/11/2026** — `agent/core/models/`, `agent/main.py`, `docs/decisions.md` : Retrait du plugin expérimental `shieldgemma2` (trop lourd : 46 s de chargement, > 32 s/frame — documenté en `ADR-007`), ajout d'un garde-fou `try/except` dans le worker `QThread` de `main.py`, et retour sur la pile légère ONNX (`clip`, `nudenet`, `hybrid`) pour phase de fine-tuning.

@@ -74,20 +74,29 @@ safevision/
   * `1.1.1 Inférence locale (ONNX)` : `agent/src/ai/inference.*` — Chargement du modèle quantifié en RAM, exécution CPU/GPU local (< 50 ms).
   * `1.1.2 Catégorisation contenu` : `agent/src/ai/classifier.*` — Classification par seuils selon l'âge du profil (`violence`, `gore`, `adult`).
 * **1.2 Floutage**
-  * `1.2.1 Overlay instantané (0 ms)` : `agent/src/shield/overlay.*` — Fenêtre transparente *always-on-top* compatible jeux 3D (Roblox) et plein écran, appliquant un flou gaussien immédiat.
-  * `1.2.2 Blocage du son` : `agent/src/shield/audio.*` — Mute temporaire du flux audio système si détection critique.
+  * `1.2.1 Overlay instantané (0 ms)` : `agent/shield/overlay.py` — Fenêtre transparente *always-on-top* cross-platform (`PySide6`, Win/Mac/Linux) compatible jeux 3D (Roblox) et plein écran. Sur alerte confirmée (**hystérésis** : 2 frames consécutives ou 1 frame `≥ 0.85`), applique un **fond flouté plein écran** et **suspend immédiatement la boucle d'analyse (0 % CPU)** jusqu'au choix utilisateur (voir machine à états ci-dessous et `ADR-010`).
+  * `1.2.2 Blocage du son` : `agent/shield/audio.py` — Mute temporaire du flux audio système dès l'apparition du flou + modale, puis rétablissement au retour à la normale.
 * **1.3 Éco-gestion**
-  * `1.3.1 Suspension IA si veille` : `agent/src/capture/power_monitor.*` — Écoute des événements OS (veille, verrouillage, écran inactif) pour passer la boucle à 0 % CPU.
+  * `1.3.1 Suspension IA si veille` : `agent/capture/power_monitor.py` — Écoute des événements OS (veille, verrouillage, écran inactif) pour passer la boucle à 0 % CPU.
 
-### EPIC 2 : Médiation Pédagogique (`apps/agent/src/ui` & `apps/web/src/tv`)
-* **2.1 Sas d'interruption**
-  * `2.1.1 Modale de pause` : Composant *"Oups ! Faisons une petite pause"* remplaçant l'écran flouté.
+### EPIC 2 : Médiation Pédagogique (`agent/ui` & `apps/web/src/tv`)
+* **2.1 Sas d'interruption (Machine à états `ADR-010`)**
+  ```text
+  MONITORING (2 FPS) ──[alerte confirmée]──▶ ALERT_PAUSED (flou + mute + analyse en pause 0% CPU)
+                                                ├── [Quitter] ──────────▶ ferme onglet/processus ─▶ MONITORING
+                                                ├── [5s pour quitter] ──▶ GRACE_5S (compte à rebours 5s, max 2 essais)
+                                                │                            ├── écran sain à T+5s ──▶ MONITORING
+                                                │                            └── alerte à T+5s ──────▶ coupe onglet/processus ─▶ MONITORING
+                                                └── [Code PIN parent] ──▶ PARENT_BYPASS_15M (pause 15 min, réactivation anticipée)
+                                                                             └── [3 erreurs PIN] ────▶ lock 60s + alerte mail parent
+  ```
+  * `2.1.1 Modale de pause` : Modale centrée bienveillante sur fond flouté (*"Oups ! Faisons une petite pause"*) donnant le choix à l'enfant : **Quitter** (fermeture onglet `Cmd+W`/`Ctrl+W` prioritaire sur navigateurs, fermeture propre du processus sur apps/jeux avec **liste protégée système** interdisant de tuer `Finder`/`Dock`/`WindowServer`/`explorer.exe`/`SafeVision`), **5 s pour quitter** (compte à rebours discret, observation silencieuse pendant 5 s puis coupure uniquement si l'alerte persiste à `T+5s`, max 2 essais consécutifs), ou **Débloquer 15 min (Code Parent)**. Maintient un **compteur d'alertes de session** en mémoire.
   * `2.1.2 Exercice respiration` : Minuteur 60 s avec animation visuelle de respiration guidée.
 * **2.2 Rituels de Quiz**
   * `2.2.1 Quiz d'ouverture` : Verrouillage au démarrage de session, débloqué après 1 question adaptée à l'âge.
-  * `2.2.2 Quiz de sortie` : Alerte T-5 min, puis quiz de fin attribuant des étoiles avant mise en pause de l'écran.
+  * `2.2.2 Quiz de sortie` : Alerte T-5 min, quiz de fin + **récapitulatif bienveillant de session côté enfant** (valorisation des bons réflexes et étoiles gagnées, sans culpabilisation) avant mise en pause de l'écran.
 * **2.3 Déblocage**
-  * `2.3.1 Code PIN (Faux positif)` : Pavé numérique vérifiant le hash local du PIN parent pour lever le flou sur la session en cours.
+  * `2.3.1 Code PIN (Faux positif)` : Pavé numérique vérifiant le hash local (Argon2/Bcrypt) du PIN parent pour activer une **pause de 15 minutes** (ex. devoir scolaire/faux positif) avec pastille discrète de réactivation anticipée. **Anti-bruteforce :** blocage 60 s après 3 échecs + événement `pin_bruteforce_attempt` déclenchant un **e-mail d'alerte au parent**.
 
 ### EPIC 3 : Tableau de Bord Parent (`apps/web/src/dashboard` & `apps/api`)
 * **3.1 Gestion profils**
@@ -95,7 +104,7 @@ safevision/
   * `3.1.2 PIN Maître administrateur` : Définition/modification du PIN (stocké hashé en base, synchronisé sous forme hashée sur l'agent).
 * **3.2 Historique Privacy**
   * `3.2.1 Stats temps d'écran` : Agrégation quotidienne/hebdomadaire des sessions.
-  * `3.2.2 Journal sans capture` : Liste des événements `{timestamp, category, action}` — **aucun champ média**.
+  * `3.2.2 Journal sans capture & Récapitulatif de session` : Liste des événements `{timestamp, category, action}` — **aucun champ média** — complétée par un **récapitulatif par session** (`alert_count`, sorties autonomes 5 s, déblocages PIN) et une **alerte de médiation pédagogique** si le volume est anormal (ex. `> 30 alertes` sur une session → conseil de discuter avec l'enfant). Notification e-mail immédiate en cas de `pin_bruteforce_attempt`.
 * **3.3 Config quiz**
   * `3.3.1 Choix des thématiques` : Activation/désactivation des thèmes (cybersécurité, culture G, maths, numérique responsable) par profil.
 
@@ -126,8 +135,8 @@ safevision/
 | `profiles` | `id`, `user_id` (FK), `name`, `type` (`child`\|`adult`), `age`, `ai_sensitivity`, `daily_limit_min`, `stars_balance`, `quiz_themes` (JSONB) | Profils protégés & préférences pédagogiques |
 | `devices` | `id`, `user_id` (FK), `profile_id` (FK), `name`, `platform` (`windows`\|`macos`\|`web_tv`), `device_token_hash`, `last_seen_at` | Appareils appairés (PC, Mac, TV) |
 | `pairing_codes` | `code`, `device_temp_id`, `platform`, `expires_at`, `claimed_by_user_id` | Tokens temporaires pour scan QR Code |
-| `screen_sessions` | `id`, `profile_id` (FK), `device_id` (FK), `started_at`, `ended_at`, `duration_sec`, `exit_quiz_completed` | Suivi du temps d'écran & rituels |
-| `incident_logs` | `id`, `profile_id` (FK), `device_id` (FK), `category` (`violence`\|`gore`\|`adult`), `action_taken` (`blur`\|`pin_override`\|`delay_cancel`), `occurred_at` | Journal **100 % texte, zéro image** (RGPD) |
+| `screen_sessions` | `id`, `profile_id` (FK), `device_id` (FK), `started_at`, `ended_at`, `duration_sec`, `alert_count`, `grace_exits_count`, `exit_quiz_completed` | Suivi du temps d'écran, compteur d'alertes & récap de session |
+| `incident_logs` | `id`, `profile_id` (FK), `device_id` (FK), `session_id` (FK), `category` (`violence`\|`gore`\|`adult_explicit`\|`adult_suggestive`\|`security`), `action_taken` (`blur`\|`quit_app`\|`grace_5s_resolved`\|`grace_5s_killed`\|`pin_bypass_15m`\|`pin_bruteforce_attempt`), `occurred_at` | Journal **100 % texte, zéro image** (RGPD) |
 | `quiz_questions` | `id`, `theme`, `min_age`, `max_age`, `question`, `options` (JSONB), `correct_index`, `version` | Banque de quiz synchronisée en local |
 | `ota_releases` | `id`, `artifact_type` (`onnx_model`\|`quiz_pack`), `version`, `download_url`, `sha256_checksum`, `created_at` | Gestion des mises à jour silencieuses |
 
