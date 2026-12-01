@@ -9,9 +9,9 @@
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** Implémentation de l'**`US 1.3 - Floutage instantané (Overlay)`** sur la branche `feat/us-1.3-window-blur-overlay` — floutage ciblé de la **fenêtre active** (multi-écrans Win/Mac/Linux) + maintien du flou à **0 ms IA** tant que l'image ne change pas (`ADR-014`).
-* **User Story cible (Trello) :** `US 1.3 - Floutage instantané (Overlay)` *(carte `En cours` sur `SAFEVISION`)*.
-* **Statut :** `US 1.2` mergée dans `main`, poussée sur `origin/main` et déplacée dans **Fait** sur Trello. Mode fenêtre active + frame-diff implémenté dans `agent/shield/window_tracker.py`, `agent/shield/overlay.py` et `agent/main.py` — prêt pour test utilisateur live.
+* **Tâche active :** Implémentation de l'**`US 1.4 - Mode Éco-veille`** sur la branche `feat/us-1.4-eco-sleep` — suspension totale `0 % CPU` (0 capture, 0 ONNX) si écran éteint/verrouillé/session inactive + cadence éco `0,5 FPS` sur écran fixe inactif (`ADR-015`).
+* **User Story cible (Trello) :** `US 1.4 - Mode Éco-veille` *(carte `En cours` sur `SAFEVISION`)*.
+* **Statut :** `US 1.3` mergée dans `main` (`cc71ca1`). `power_monitor.py` + `EcoSleepController` implémentés et intégrés dans `agent/main.py`, 32/32 tests verts — prêt pour validation live puis passage à l'EPIC 2 (`US 2.1` Modale d'apaisement).
 
 ---
 
@@ -20,8 +20,8 @@
 ### Sprint 1 — Core Shield (`EPIC 1 : Agent de Protection IA`)
 * [x] `US 1.1` Capture vidéo optimisée (2–4 FPS, < 5 % CPU) *(Trello : **Fait**)*
 * [x] `US 1.2` Inférence IA Locale ONNX (`siglip2` par défaut + `clip` rapide, catégorisation multi-risques par âge, latence fixe CoreML `batch=1`) *(Trello : **Fait**)*
-* [ ] `US 1.3` Floutage instantané (Overlay `PySide6` sur fenêtre active + diff perceptuel 0 % GPU si statique + hystérésis — `ADR-010` & `ADR-014`) *(Trello : **En cours**)*
-* [ ] `US 1.4` Mode Éco-veille (suspension IA à 0 % CPU si écran inactif/verrouillé) *(Trello : **À faire**)*
+* [x] `US 1.3` Floutage instantané (Overlay `PySide6` sur fenêtre active + diff perceptuel 0 % GPU si statique + hystérésis — `ADR-010` & `ADR-014`) *(mergée `main`)*
+* [x] `US 1.4` Mode Éco-veille (suspension IA & capture à 0 % CPU si écran éteint/verrouillé + éco-inactivité anti-contournement vidéo — `ADR-015`) *(Trello : **En cours**)*
 
 ### Sprint 2 — Médiation & Dashboard (`EPIC 2` & `EPIC 3`)
 * [ ] `US 2.1` Modale d'apaisement (Sas de rupture) sur fond flouté : choix **Quitter** / **5 s pour quitter** (max 2 essais) / **Code Parent** + compteur d'alertes de session (`ADR-010`)
@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique — 15 dernières entrées)
 
+* **01/12/2026** — `agent/shield/power_monitor.py`, `agent/shield/__init__.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.3` dans `main`, puis implémentation de l'**`US 1.4 - Mode Éco-veille`** sur `feat/us-1.4-eco-sleep` (détection native veille écran/verrouillage/session/inactivité macOS/Windows/Linux, suspension `0 % CPU` sans capture ni ONNX, éco-inactivité `0,5 FPS` sur écran fixe sans contourner la lecture vidéo, flag `--idle-timeout`, 32/32 tests verts, `ADR-015`).
 * **01/12/2026** — `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.2` dans `main` + push `origin` + passage `US 1.2` en **Fait** sur Trello, puis implémentation sur `feat/us-1.3-window-blur-overlay` du **floutage strict de la fenêtre active** (cross-platform CoreGraphics/Win32/xdotool, multi-écrans, suivi de déplacement, skip ONNX à 0 ms tant que l'image ne change pas, 26/26 tests verts) et documentation `ADR-014`.
 * **01/12/2026** — `agent/core/models/{siglip2,clip}_onnx.py`, `agent/core/classifier.py`, `agent/main.py`, `docs/decisions.md` : Correction du gel CoreML de 23 s sur alerte via `batch_size=1` fixe + `localize=False` par défaut (`--zones` opt-in) et ajout des prompts 3D/Roblox `gore`/`violence` — latence constante **183–188 ms** en veille comme en alerte, `ROBLOX_GORE` classé en `gore=0.833`, 20/20 tests verts, `ADR-013`.
 * **01/12/2026** — `agent/core/classifier.py`, `agent/core/models/{siglip2,clip}_onnx.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Recalibrage anti-faux positifs (`child_7_10`: `0.65/0.70/0.82`, prompt art/musée dans `SAFE`), ajout du *Sticky Focus* et de `AlertHysteresis` (2 frames ou `≥ 0.90` pour activer, 2 frames saines pour lever) — validé 5/5 sur chaque capture (0 faux positif sur recherche Botticelli, 0 clignotement sur Roblox ultra-large/MYM), 20/20 tests verts, `ADR-012`.
@@ -87,5 +88,5 @@
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Tester en live `python main.py --model siglip2 --blur --debug` sur *Aperçu* (image statique → flou maintenu à `0 ms` IA, puis changement d'image → levée immédiate) et valider l'`US 1.3` (ajout éventuel du mute audio système puis passage en **Test**/**Fait** sur Trello).
-2. Enchaîner sur `US 1.4` (Mode Éco-veille OS) ou `US 2.1` / `US 2.2` (Modale d'apaisement `Quitter` / `5 s` / `PIN parent 15 min` + compteur d'alertes session selon `ADR-010`).
+1. Valider en live `python main.py --model siglip2 --blur --idle-timeout 15 --debug` (verrouillage `Ctrl+Cmd+Q` → `[ECO-VEILLE] Capture et IA en pause (0 % CPU)` puis déverrouillage → `[REPRISE]`), fusionner `US 1.4` sur `main` et passer `US 1.4` en **Fait** sur Trello.
+2. Démarrer l'**EPIC 2** avec **`US 2.1` (Modale d'apaisement / Sas de rupture)** sur fond flouté plein écran (choix **Quitter** / **5 s pour quitter** max 2 essais / **Code Parent** + compteur d'alertes session selon `ADR-010`).

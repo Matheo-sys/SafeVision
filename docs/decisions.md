@@ -292,6 +292,27 @@
   - Divise par 2 la latence par analyse (~185 ms → ~90 ms sur `siglip2`) et tombe à **0 % GPU/ANE** dès que la fenêtre est fixe.
 - **Conséquences & compromis :** L'overlay click-through permet de changer d'image/onglet sous le flou pendant cette phase `US 1.3` ; la modale bloquante d'apaisement (`Quitter` / `5 s` / `PIN parent`) viendra s'y greffer directement dans `US 2.1` / `US 2.2`.
 
+---
+
+## ADR-015 — Mode Éco-veille natif cross-platform à deux niveaux (`US 1.4`)
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Pour respecter l'invariant d'éco-conception (`< 5 % CPU`, batterie portable, empreinte carbone) et le critère d'acceptation de l'`US 1.4`, l'agent SafeVision doit suspendre totalement la capture d'écran et l'inférence IA (`0 % CPU`) dès que l'OS signale une extinction d'écran, une mise en veille ou un verrouillage de session, tout en réduisant sa cadence en cas d'inactivité prolongée sans permettre de contournement (ex. lancer une vidéo et lâcher la souris).
+- **Options étudiées :**
+  1. Suspendre l'IA uniquement après un délai d'inactivité clavier/souris (ex. `60 s`) : **faille critique**, un enfant regardant une vidéo sans toucher la souris désactiverait la protection.
+  2. Contrôleur à **2 niveaux** (`EcoSleepController`) s'appuyant sur les API système natives sans dépendance tierce (`CoreGraphics` macOS, `Win32` Windows, `xset`/`loginctl`/`xprintidle` Linux) couplé à l'état de changement visuel (`has_frame_changed`).
+- **Décision retenue :**
+  - Nouveau module [`agent/shield/power_monitor.py`](../agent/shield/power_monitor.py) exposant `PowerState`, `get_power_state()` et `EcoSleepController` :
+    1. **Niveau 1 — `SUSPENDED` (`0 % CPU`, 0 `mss.grab()`, 0 ONNX, polling lent `1,0 s`) :** déclenché instantanément si tous les écrans sont éteints (`CGDisplayIsAsleep` / DPMS), si l'écran est verrouillé (`CGSSessionScreenIsLocked` / `OpenInputDesktop` / `loginctl`), ou si la session utilisateur n'est plus active (`kCGSessionOnConsoleKey == False`). Réinitialise l'overlay et l'hystérésis pour garantir une ré-analyse immédiate au réveil.
+    2. **Niveau 2 — `ECO_IDLE` (`0,5 FPS` / `2,0 s`, `0 ms` IA) :** déclenché uniquement si `idle_seconds >= --idle-timeout` (défaut `60 s`) **ET** au moins 2 frames consécutives sont visuellement fixes. Dès qu'une vidéo bouge (`frame_changed == True`) ou que la souris/clavier bouge, reprise instantanée à `2 FPS`.
+  - Intégration dans les 3 boucles de [`agent/main.py`](../agent/main.py) (`run_shield`, mode fenêtre active et `--fullscreen-scan`) avec logs de transition `[ECO-VEILLE]` / `[REPRISE]` et flag `--idle-timeout`.
+- **Justification & mesures :**
+  - API `CoreGraphics` mesurée à `< 1 ms` sur macOS, zéro permission supplémentaire, zéro dépendance pip.
+  - Test unitaire dédié prouvant `0` appel `mss.grab()` et `0` appel `analyze_frame()` lorsque `display_asleep=True`, et maintien à `2 FPS` pendant la lecture vidéo sans mouvement souris.
+- **Conséquences & compromis :** Clôture l'ensemble de l'`EPIC 1` (`US 1.1` à `US 1.4`) sur une base éco-conçue et prête pour la modale d'apaisement (`US 2.1`).
+
+
 
 
 

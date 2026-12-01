@@ -1,4 +1,4 @@
-"""SafeVision Core Shield — pluggable local ONNX capture & active-window blur loop."""
+"""SafeVision Core Shield — pluggable local ONNX capture, active-window blur & eco-sleep."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 import mss
@@ -23,6 +24,14 @@ from shield.overlay import (
     LocalizedBlurOverlay,
     build_blurred_region_patch,
     build_window_blur_payload,
+)
+from shield.power_monitor import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    EcoDecision,
+    EcoSleepController,
+    PowerMode,
+    PowerState,
+    get_power_state,
 )
 from shield.window_tracker import (
     DEFAULT_DIFF_THRESHOLD,
@@ -59,7 +68,7 @@ class AlertHysteresis:
         return not self.active and self._unsafe_streak > 0
 
     def reset(self) -> None:
-        """Reset alert state cleanly when focus switches to another application window."""
+        """Reset alert state cleanly on window switch or OS sleep suspension."""
         self.active = False
         self._unsafe_streak = 0
         self._safe_streak = 0
@@ -123,28 +132,60 @@ def _format_log_line(
     return f"[OK:{source}] {target} ({result['inference_ms']} ms)"
 
 
+def _log_eco_transition(decision: EcoDecision, fps: int) -> None:
+    """Emit a single clear French status line whenever the power mode changes."""
+    if not decision.transitioned:
+        return
+    if decision.mode == PowerMode.SUSPENDED:
+        print(
+            f"[ECO-VEILLE] Capture et IA en pause (0 % CPU) — {decision.reason}",
+            flush=True,
+        )
+    elif decision.mode == PowerMode.ECO_IDLE:
+        print(
+            f"[ECO-VEILLE] Cadence réduite ({1.0 / decision.wait_seconds:.1f} FPS, 0 ms IA) "
+            f"— {decision.reason}",
+            flush=True,
+        )
+    else:
+        print(
+            f"[REPRISE] Écran actif — reprise de la surveillance ({fps} FPS)",
+            flush=True,
+        )
+
+
 def run_shield(
     model_name: str = "siglip2",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
     fps: int = FPS,
     max_iterations: int | None = None,
     debug: bool = False,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
+    power_state_provider: Callable[[], PowerState] = get_power_state,
 ) -> list[AnalysisResult]:
-    """Run headless console monitoring loop at 2-4 FPS (no blur overlay)."""
+    """Run headless console monitoring loop at 2-4 FPS with US 1.4 eco-sleep."""
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
 
     interval = 1.0 / fps
+    eco = EcoSleepController(
+        base_interval=interval,
+        idle_timeout=idle_timeout,
+        state_provider=power_state_provider,
+    )
+
     print(f"Initialisation de SafeVision Core Shield (modèle={model_name})...")
     analyzer = create_analyzer(model_name=model_name, profile=profile)
     providers = ", ".join(analyzer.active_providers)
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
         f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
-        f"profil={profile_value}). Appuie sur Ctrl+C pour arrêter.\n"
+        f"profil={profile_value}, éco-veille={int(idle_timeout)}s). "
+        "Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     results: list[AnalysisResult] = []
+    last_frame_rgb: NDArray[np.uint8] | None = None
     iteration = 0
 
     with mss.MSS() as sct:
@@ -154,18 +195,37 @@ def run_shield(
             while max_iterations is None or iteration < max_iterations:
                 loop_start = time.perf_counter()
 
+                decision = eco.evaluate()
+                _log_eco_transition(decision, fps=fps)
+                if decision.mode == PowerMode.SUSPENDED:
+                    last_frame_rgb = None
+                    iteration += 1
+                    if max_iterations is not None and iteration >= max_iterations:
+                        break
+                    time.sleep(decision.wait_seconds)
+                    continue
+
                 frame_rgb = capture_resized_rgb(sct, monitor)
-                result = analyzer.analyze_frame(frame_rgb)
-                results.append(result)
+                frame_changed = has_frame_changed(last_frame_rgb, frame_rgb)
+                eco.observe_frame_change(frame_changed)
+
+                if frame_changed:
+                    result = analyzer.analyze_frame(frame_rgb)
+                    results.append(result)
+                    last_frame_rgb = frame_rgb
+                    print(_format_log_line(result, debug=debug))
+                elif debug and decision.mode == PowerMode.ACTIVE:
+                    print(
+                        f"[PAUSE:{analyzer.model_name}] Écran inchangé (0 ms IA)",
+                        flush=True,
+                    )
+
                 iteration += 1
-
-                print(_format_log_line(result, debug=debug))
-
                 if max_iterations is not None and iteration >= max_iterations:
                     break
 
                 elapsed = time.perf_counter() - loop_start
-                time.sleep(max(0.0, interval - elapsed))
+                time.sleep(max(0.0, decision.wait_seconds - elapsed))
 
         except KeyboardInterrupt:
             print("\nArrêt de SafeVision.")
@@ -182,12 +242,13 @@ def run_shield_with_blur(
     zones: bool = False,
     fullscreen_scan: bool = False,
     diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
 ) -> None:
-    """Run the 2-4 FPS analyzer in a worker thread with PySide6 blur overlay.
+    """Run the 2-4 FPS analyzer in a worker thread with PySide6 blur and US 1.4 eco-sleep.
 
-    By default, tracks and blurs strictly the active application window and skips
-    ONNX inference while the window's pixels remain static (0% GPU/ANE when idle).
-    Pass ``fullscreen_scan=True`` (or ``zones=True``) for legacy full-monitor scanning.
+    Suspends both capture and ONNX completely (0% CPU) when the OS signals display
+    sleep, screen lock, or an inactive user session, and slows polling when idle on
+    a visually static screen.
     """
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
@@ -215,7 +276,8 @@ def run_shield_with_blur(
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
         f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
-        f"profil={profile_value}, mode={mode_label}). Appuie sur Ctrl+C pour arrêter.\n"
+        f"profil={profile_value}, mode={mode_label}, éco-veille={int(idle_timeout)}s). "
+        "Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     # Probe capture exclusion support once before starting the capture loop.
@@ -255,9 +317,7 @@ def run_shield_with_blur(
             return frame
 
         def _run_active_window_loop(self, sct: Any, interval: float) -> None:
-            # Active-window captures fill the entire 224x224 view, so 0.80 triggers
-            # immediately (~90 ms) and clear_frames=1 lifts the blur as soon as the
-            # user switches to a safe image or another safe window.
+            eco = EcoSleepController(base_interval=interval, idle_timeout=idle_timeout)
             hysteresis = AlertHysteresis(
                 confirm_frames=2,
                 clear_frames=1,
@@ -271,10 +331,22 @@ def run_shield_with_blur(
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
 
+                decision = eco.evaluate()
+                _log_eco_transition(decision, fps=fps)
+                if decision.mode == PowerMode.SUSPENDED:
+                    if last_identity is not None or hysteresis.active:
+                        hysteresis.reset()
+                        last_identity = None
+                        last_geometry = None
+                        last_analyzed_rgb = None
+                        was_idle = False
+                        self.window_blur_ready.emit(None)
+                    self._stop_event.wait(decision.wait_seconds)
+                    continue
+
                 win: ActiveWindow | None = get_active_window(exclude_pid=own_pid)
                 if win is None:
-                    # Desktop focused or lockscreen active (loginwindow ignored):
-                    # suspend ONNX automatically and ensure no stale blur remains.
+                    eco.observe_frame_change(False)
                     if last_identity is not None or hysteresis.active:
                         hysteresis.reset()
                         last_identity = None
@@ -287,13 +359,13 @@ def run_shield_with_blur(
                                 flush=True,
                             )
                     elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, interval - elapsed))
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
                     continue
 
                 frame_rgb = self._capture_with_exclusion(lambda: capture_window_rgb(sct, win))
                 if frame_rgb is None:
                     elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, interval - elapsed))
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
                     continue
 
                 window_switched = win.identity != last_identity
@@ -302,11 +374,13 @@ def run_shield_with_blur(
                     last_analyzed_rgb = None
                     was_idle = False
 
-                need_inference = (
-                    window_switched
-                    or hysteresis.is_pending
-                    or has_frame_changed(last_analyzed_rgb, frame_rgb, threshold=diff_threshold)
+                frame_changed = has_frame_changed(
+                    last_analyzed_rgb,
+                    frame_rgb,
+                    threshold=diff_threshold,
                 )
+                eco.observe_frame_change(frame_changed or window_switched)
+                need_inference = window_switched or hysteresis.is_pending or frame_changed
 
                 if not need_inference:
                     # Window pixels did not change: keep current state at 0 ms ONNX cost.
@@ -322,7 +396,7 @@ def run_shield_with_blur(
                         )
                         was_idle = True
                     elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, interval - elapsed))
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
                     continue
 
                 was_idle = False
@@ -354,17 +428,41 @@ def run_shield_with_blur(
                     self.window_blur_ready.emit(None)
 
                 elapsed = time.perf_counter() - loop_start
-                self._stop_event.wait(max(0.0, interval - elapsed))
+                self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
 
         def _run_fullscreen_loop(self, sct: Any, interval: float) -> None:
             monitor = sct.monitors[1]
+            eco = EcoSleepController(base_interval=interval, idle_timeout=idle_timeout)
             hysteresis = AlertHysteresis(confirm_frames=2, clear_frames=2, instant_score=0.90)
             last_patches: list[BlurPatch] = []
+            last_frame_rgb: NDArray[np.uint8] | None = None
 
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
 
+                decision = eco.evaluate()
+                _log_eco_transition(decision, fps=fps)
+                if decision.mode == PowerMode.SUSPENDED:
+                    if last_patches or hysteresis.active:
+                        hysteresis.reset()
+                        last_patches = []
+                        self.patches_ready.emit([])
+                    last_frame_rgb = None
+                    self._stop_event.wait(decision.wait_seconds)
+                    continue
+
                 frame_rgb = self._capture_with_exclusion(lambda: capture_resized_rgb(sct, monitor))
+                frame_changed = has_frame_changed(
+                    last_frame_rgb,
+                    frame_rgb,
+                    threshold=diff_threshold,
+                )
+                eco.observe_frame_change(frame_changed)
+
+                if not frame_changed and not hysteresis.is_pending:
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
+                    continue
 
                 try:
                     result = analyzer.analyze_frame(frame_rgb)
@@ -373,6 +471,7 @@ def run_shield_with_blur(
                     self._stop_event.wait(interval)
                     continue
 
+                last_frame_rgb = frame_rgb
                 should_blur = hysteresis.update(result)
                 print(_format_log_line(result, debug=debug), flush=True)
 
@@ -388,7 +487,7 @@ def run_shield_with_blur(
                     self.patches_ready.emit([])
 
                 elapsed = time.perf_counter() - loop_start
-                self._stop_event.wait(max(0.0, interval - elapsed))
+                self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
 
         def run(self) -> None:
             interval = 1.0 / fps
@@ -451,7 +550,7 @@ def main() -> None:
     """CLI entry point for SafeVision Core Shield."""
     available_models = list_models()
     parser = argparse.ArgumentParser(
-        description="SafeVision Core Shield — détection locale ONNX + floutage fenêtre active"
+        description="SafeVision Core Shield — détection locale ONNX, floutage & éco-veille"
     )
     parser.add_argument(
         "--model",
@@ -494,6 +593,15 @@ def main() -> None:
         help=f"Seuil de changement visuel (0-255) pour relancer l'IA (défaut: {DEFAULT_DIFF_THRESHOLD})",
     )
     parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=DEFAULT_IDLE_TIMEOUT_SECONDS,
+        help=(
+            "Secondes d'inactivité clavier/souris avant cadence éco sur écran fixe "
+            f"(0 = désactivé, défaut: {int(DEFAULT_IDLE_TIMEOUT_SECONDS)})"
+        ),
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Afficher les scores par catégorie et l'état de pause IA (métadonnées texte uniquement)",
@@ -509,12 +617,14 @@ def main() -> None:
             zones=args.zones,
             fullscreen_scan=args.fullscreen_scan,
             diff_threshold=args.diff_threshold,
+            idle_timeout=args.idle_timeout,
         )
     else:
         run_shield(
             model_name=args.model,
             profile=args.profile,
             debug=args.debug,
+            idle_timeout=args.idle_timeout,
         )
 
 

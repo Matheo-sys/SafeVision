@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -33,6 +33,11 @@ from shield.overlay import (  # noqa: E402
     build_blurred_region_patch,
     build_window_blur_payload,
     format_category_label_fr,
+)
+from shield.power_monitor import (  # noqa: E402
+    EcoSleepController,
+    PowerMode,
+    PowerState,
 )
 from shield.window_tracker import (  # noqa: E402
     ActiveWindow,
@@ -452,6 +457,120 @@ class ActiveWindowTrackerUnitTests(unittest.TestCase):
         h.reset()
         self.assertFalse(h.is_pending)
         self.assertFalse(h.active)
+
+
+class EcoSleepUnitTests(unittest.TestCase):
+    """Verify US 1.4 OS sleep/lock suspension and anti-bypass idle throttling."""
+
+    def test_power_state_suspends_on_display_sleep_lock_or_inactive_session(self) -> None:
+        self.assertFalse(PowerState().should_suspend)
+        self.assertTrue(PowerState(display_asleep=True).should_suspend)
+        self.assertTrue(PowerState(screen_locked=True).should_suspend)
+        self.assertTrue(PowerState(session_active=False).should_suspend)
+        self.assertIn("veille", PowerState(display_asleep=True).suspend_reason)
+        self.assertIn("verrouillé", PowerState(screen_locked=True).suspend_reason)
+
+    def test_eco_controller_suspends_immediately_and_resumes_on_wake(self) -> None:
+        state = PowerState(display_asleep=False, screen_locked=False, idle_seconds=0.0)
+        ctrl = EcoSleepController(
+            base_interval=0.5,
+            idle_timeout=60.0,
+            suspended_poll_interval=1.0,
+            state_provider=lambda: state,
+        )
+
+        d1 = ctrl.evaluate()
+        self.assertEqual(d1.mode, PowerMode.ACTIVE)
+        self.assertFalse(d1.transitioned)
+
+        # OS reports screen lock -> immediate suspension at 0% CPU
+        state = PowerState(screen_locked=True)
+        d2 = ctrl.evaluate()
+        self.assertEqual(d2.mode, PowerMode.SUSPENDED)
+        self.assertTrue(d2.transitioned)
+        self.assertEqual(d2.wait_seconds, 1.0)
+
+        # Staying locked does not re-emit transition log
+        d3 = ctrl.evaluate()
+        self.assertEqual(d3.mode, PowerMode.SUSPENDED)
+        self.assertFalse(d3.transitioned)
+
+        # Unlock -> immediate wake back to 2 FPS
+        state = PowerState(screen_locked=False, idle_seconds=0.0)
+        d4 = ctrl.evaluate()
+        self.assertEqual(d4.mode, PowerMode.ACTIVE)
+        self.assertTrue(d4.transitioned)
+        self.assertEqual(d4.wait_seconds, 0.5)
+
+    def test_eco_controller_keeps_full_fps_when_video_plays_during_inactivity(self) -> None:
+        # User hasn't touched mouse for 5 minutes, but a video is actively playing
+        ctrl = EcoSleepController(
+            base_interval=0.5,
+            idle_timeout=60.0,
+            eco_idle_interval=2.0,
+            state_provider=lambda: PowerState(idle_seconds=300.0),
+        )
+        ctrl.observe_frame_change(True)
+        d1 = ctrl.evaluate()
+        self.assertEqual(d1.mode, PowerMode.ACTIVE)
+        self.assertEqual(d1.wait_seconds, 0.5)
+
+    def test_eco_controller_enters_eco_idle_when_static_and_idle_then_snaps_back(self) -> None:
+        state = PowerState(idle_seconds=90.0)
+        ctrl = EcoSleepController(
+            base_interval=0.5,
+            idle_timeout=60.0,
+            eco_idle_interval=2.0,
+            state_provider=lambda: state,
+        )
+        # Needs 2 consecutive static frames before throttling down
+        ctrl.observe_frame_change(False)
+        self.assertEqual(ctrl.evaluate().mode, PowerMode.ACTIVE)
+
+        ctrl.observe_frame_change(False)
+        d_eco = ctrl.evaluate()
+        self.assertEqual(d_eco.mode, PowerMode.ECO_IDLE)
+        self.assertTrue(d_eco.transitioned)
+        self.assertEqual(d_eco.wait_seconds, 2.0)
+
+        # Any visual change (e.g. video starts) immediately wakes back to 2 FPS
+        ctrl.observe_frame_change(True)
+        d_wake = ctrl.evaluate()
+        self.assertEqual(d_wake.mode, PowerMode.ACTIVE)
+        self.assertTrue(d_wake.transitioned)
+        self.assertEqual(d_wake.wait_seconds, 0.5)
+
+    def test_eco_controller_validates_bounds(self) -> None:
+        with self.assertRaises(ValueError):
+            EcoSleepController(base_interval=0.0)
+        with self.assertRaises(ValueError):
+            EcoSleepController(base_interval=0.5, idle_timeout=-5.0)
+        with self.assertRaises(ValueError):
+            EcoSleepController(base_interval=0.5, eco_idle_interval=0.2)
+
+    def test_run_shield_skips_capture_and_inference_when_display_is_asleep(self) -> None:
+        fake_analyzer = MagicMock()
+        fake_analyzer.model_name = "siglip2"
+        fake_analyzer.active_providers = ["CPUExecutionProvider"]
+
+        fake_sct = MagicMock()
+        fake_sct.monitors = [{}, {"left": 0, "top": 0, "width": 1280, "height": 720}]
+        fake_sct_cm = MagicMock()
+        fake_sct_cm.__enter__.return_value = fake_sct
+
+        with (
+            patch("main.create_analyzer", return_value=fake_analyzer),
+            patch("main.mss.MSS", return_value=fake_sct_cm),
+            patch("main.time.sleep"),
+        ):
+            out = run_shield(
+                max_iterations=2,
+                power_state_provider=lambda: PowerState(display_asleep=True),
+            )
+
+        self.assertEqual(out, [])
+        fake_sct.grab.assert_not_called()
+        fake_analyzer.analyze_frame.assert_not_called()
 
 
 class LocalAnalyzerIntegrationTests(unittest.TestCase):
