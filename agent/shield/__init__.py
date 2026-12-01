@@ -20,11 +20,18 @@ from .power_monitor import (
 )
 from .window_tracker import (
     ActiveWindow,
+    MonitorSnapshot,
+    capture_monitors_bgra,
     capture_window_rgb,
     clamp_window_to_bounds,
     compute_frame_diff,
+    compute_occluding_rects,
+    crop_window_from_monitors,
+    estimate_visible_ratio,
+    filter_occluded_windows,
     get_active_window,
     has_frame_changed,
+    list_visible_windows,
 )
 
 __all__ = [
@@ -36,16 +43,23 @@ __all__ = [
     "EcoDecision",
     "EcoSleepController",
     "LocalizedBlurOverlay",
+    "MonitorSnapshot",
     "PowerMode",
     "PowerState",
     "WindowBlurPayload",
     "apply_capture_exclusion",
     "build_blurred_region_patch",
     "build_window_blur_payload",
+    "capture_monitors_bgra",
     "capture_window_rgb",
     "clamp_window_to_bounds",
     "compute_frame_diff",
+    "compute_occluding_rects",
+    "crop_window_from_monitors",
+    "estimate_visible_ratio",
+    "filter_occluded_windows",
     "get_active_window",
     "get_power_state",
     "has_frame_changed",
+    "list_visible_windows",
 ]

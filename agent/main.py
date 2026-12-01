@@ -1,4 +1,4 @@
-"""SafeVision Core Shield — pluggable local ONNX capture, active-window blur & eco-sleep."""
+"""SafeVision Core Shield — local ONNX multi-window shield, blur overlay & eco-sleep."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import mss
@@ -22,6 +23,7 @@ from PIL import Image
 from shield.overlay import (
     BlurPatch,
     LocalizedBlurOverlay,
+    WindowBlurPayload,
     build_blurred_region_patch,
     build_window_blur_payload,
 )
@@ -36,14 +38,17 @@ from shield.power_monitor import (
 from shield.window_tracker import (
     DEFAULT_DIFF_THRESHOLD,
     ActiveWindow,
-    capture_window_rgb,
-    get_active_window,
+    capture_monitors_bgra,
+    compute_occluding_rects,
+    crop_window_from_monitors,
     has_frame_changed,
+    list_visible_windows,
 )
 
 FPS: int = 2
 INTERVAL: float = 1.0 / FPS
 MAX_CAPTURE_WIDTH: int = 960
+DEFAULT_MAX_INFERENCES_PER_TICK: int = 2
 
 
 class AlertHysteresis:
@@ -89,6 +94,18 @@ class AlertHysteresis:
                     self.active = False
                     self._safe_streak = 0
         return self.active
+
+
+@dataclass
+class _WindowShieldState:
+    """Per-window inference cache and hysteresis state for zero-cost static holds."""
+
+    hysteresis: AlertHysteresis
+    last_analyzed_rgb: NDArray[np.uint8] | None = None
+    last_blurred_rgb: NDArray[np.uint8] | None = None
+    last_category: str = "safe"
+    last_score: float = 0.0
+    last_checked_tick: int = -1
 
 
 def capture_resized_rgb(
@@ -243,25 +260,31 @@ def run_shield_with_blur(
     fullscreen_scan: bool = False,
     diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
+    max_inferences_per_tick: int = DEFAULT_MAX_INFERENCES_PER_TICK,
 ) -> None:
-    """Run the 2-4 FPS analyzer in a worker thread with PySide6 blur and US 1.4 eco-sleep.
+    """Run the 2-4 FPS analyzer in a worker thread with multi-window PySide6 blur & eco-sleep.
 
-    Suspends both capture and ONNX completely (0% CPU) when the OS signals display
-    sleep, screen lock, or an inactive user session, and slows polling when idle on
-    a visually static screen.
+    By default, grabs each physical monitor ONCE per tick, slices every visible
+    non-occluded window in RAM, skips static windows at 0 ms ONNX cost, and caps
+    ONNX inference to ``max_inferences_per_tick`` (round-robin) so side-by-side
+    windows (e.g. game + YouTube) are both protected without CPU spikes.
     """
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
+    if max_inferences_per_tick < 1:
+        raise ValueError(
+            f"max_inferences_per_tick must be >= 1, got {max_inferences_per_tick}"
+        )
 
     from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
     from PySide6.QtWidgets import QApplication
 
-    use_active_window = not (fullscreen_scan or zones)
+    use_multi_window = not (fullscreen_scan or zones)
 
     app = QApplication.instance() or QApplication(sys.argv)
     overlay = LocalizedBlurOverlay(show_labels=True, box_only=box_only)
-    if use_active_window:
-        mode_label = "cadre fenêtre active" if box_only else "floutage fenêtre active"
+    if use_multi_window:
+        mode_label = "cadre multi-fenêtres" if box_only else "floutage multi-fenêtres"
     else:
         mode_label = "cadre plein écran" if box_only else "floutage plein écran"
 
@@ -270,14 +293,14 @@ def run_shield_with_blur(
         model_name=model_name,
         profile=profile,
         localize=zones,
-        multi_view=not use_active_window,
+        multi_view=not use_multi_window,
     )
     providers = ", ".join(analyzer.active_providers)
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
         f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
-        f"profil={profile_value}, mode={mode_label}, éco-veille={int(idle_timeout)}s). "
-        "Appuie sur Ctrl+C pour arrêter.\n"
+        f"profil={profile_value}, mode={mode_label}, max_ia={max_inferences_per_tick}/tick, "
+        f"éco-veille={int(idle_timeout)}s). Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     # Probe capture exclusion support once before starting the capture loop.
@@ -289,8 +312,7 @@ def run_shield_with_blur(
 
     class _ShieldWorker(QObject):
         patches_ready = Signal(object)
-        window_blur_ready = Signal(object)
-        window_geometry_ready = Signal(object)
+        window_blurs_ready = Signal(object)
         request_hide = Signal(object)
         request_restore = Signal()
 
@@ -316,116 +338,168 @@ def run_shield_with_blur(
                 self.request_restore.emit()
             return frame
 
-        def _run_active_window_loop(self, sct: Any, interval: float) -> None:
+        def _run_multi_window_loop(self, sct: Any, interval: float) -> None:
             eco = EcoSleepController(base_interval=interval, idle_timeout=idle_timeout)
-            hysteresis = AlertHysteresis(
-                confirm_frames=2,
-                clear_frames=1,
-                instant_score=0.80,
-            )
-            last_identity: tuple[int, int, str] | None = None
-            last_geometry: tuple[int, int, int, int] | None = None
-            last_analyzed_rgb: NDArray[np.uint8] | None = None
-            was_idle: bool = False
+            window_states: dict[tuple[int, int, str], _WindowShieldState] = {}
+            last_emitted_sig: tuple[object, ...] = ()
+            was_all_idle: bool = False
+            tick: int = 0
 
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
+                tick += 1
 
                 decision = eco.evaluate()
                 _log_eco_transition(decision, fps=fps)
                 if decision.mode == PowerMode.SUSPENDED:
-                    if last_identity is not None or hysteresis.active:
-                        hysteresis.reset()
-                        last_identity = None
-                        last_geometry = None
-                        last_analyzed_rgb = None
-                        was_idle = False
-                        self.window_blur_ready.emit(None)
+                    if window_states or last_emitted_sig:
+                        window_states.clear()
+                        last_emitted_sig = ()
+                        was_all_idle = False
+                        self.window_blurs_ready.emit([])
                     self._stop_event.wait(decision.wait_seconds)
                     continue
 
-                win: ActiveWindow | None = get_active_window(exclude_pid=own_pid)
-                if win is None:
+                visible_windows: list[ActiveWindow] = list_visible_windows(exclude_pid=own_pid)
+                if not visible_windows:
                     eco.observe_frame_change(False)
-                    if last_identity is not None or hysteresis.active:
-                        hysteresis.reset()
-                        last_identity = None
-                        last_geometry = None
-                        last_analyzed_rgb = None
-                        self.window_blur_ready.emit(None)
-                        if debug:
-                            print(
-                                f"[PAUSE:{analyzer.model_name}] Aucune fenêtre active — analyse suspendue",
-                                flush=True,
+                    if window_states or last_emitted_sig:
+                        window_states.clear()
+                        last_emitted_sig = ()
+                        self.window_blurs_ready.emit([])
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
+                    continue
+
+                # Drop closed, minimized, or completely occluded windows immediately.
+                visible_keys = {w.identity for w in visible_windows}
+                for stale_key in [k for k in window_states if k not in visible_keys]:
+                    del window_states[stale_key]
+
+                # Single OS grab per physical monitor, then zero-copy RAM slicing per window.
+                monitors = self._capture_with_exclusion(lambda: capture_monitors_bgra(sct))
+                if not monitors:
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
+                    continue
+
+                candidates: list[
+                    tuple[int, int, ActiveWindow, _WindowShieldState, NDArray[np.uint8]]
+                ] = []
+                for idx, win in enumerate(visible_windows):
+                    state = window_states.get(win.identity)
+                    if state is None:
+                        state = _WindowShieldState(
+                            hysteresis=AlertHysteresis(
+                                confirm_frames=2,
+                                clear_frames=1,
+                                instant_score=0.80,
                             )
-                    elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
-                    continue
+                        )
+                        window_states[win.identity] = state
 
-                frame_rgb = self._capture_with_exclusion(lambda: capture_window_rgb(sct, win))
-                if frame_rgb is None:
-                    elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
-                    continue
+                    crop_rgb = crop_window_from_monitors(win, monitors)
+                    if crop_rgb is None:
+                        continue
 
-                window_switched = win.identity != last_identity
-                if window_switched:
-                    hysteresis.reset()
-                    last_analyzed_rgb = None
-                    was_idle = False
+                    changed = has_frame_changed(
+                        state.last_analyzed_rgb,
+                        crop_rgb,
+                        threshold=diff_threshold,
+                    )
+                    if changed or state.hysteresis.is_pending:
+                        candidates.append((state.last_checked_tick, idx, win, state, crop_rgb))
 
-                frame_changed = has_frame_changed(
-                    last_analyzed_rgb,
-                    frame_rgb,
-                    threshold=diff_threshold,
-                )
-                eco.observe_frame_change(frame_changed or window_switched)
-                need_inference = window_switched or hysteresis.is_pending or frame_changed
+                eco.observe_frame_change(bool(candidates))
 
-                if not need_inference:
-                    # Window pixels did not change: keep current state at 0 ms ONNX cost.
-                    if hysteresis.active and win.geometry != last_geometry:
-                        self.window_geometry_ready.emit(win.geometry)
-                    last_geometry = win.geometry
-                    if debug and not was_idle:
-                        state = "flou maintenu" if hysteresis.active else "fenêtre saine"
+                if candidates:
+                    was_all_idle = False
+                    # Round-robin fairness: brand-new (-1) & longest-unscanned windows go first.
+                    candidates.sort(key=lambda item: (item[0], item[1]))
+                    for _prev_tick, _idx, win, state, crop_rgb in candidates[
+                        :max_inferences_per_tick
+                    ]:
+                        try:
+                            result = analyzer.analyze_frame(crop_rgb)
+                        except Exception:
+                            traceback.print_exc()
+                            continue
+
+                        state.last_analyzed_rgb = crop_rgb
+                        state.last_checked_tick = tick
+                        should_blur = state.hysteresis.update(result)
                         print(
-                            f"[PAUSE:{analyzer.model_name} | {win.app_name}] "
-                            f"Image inchangée ({state}, 0 ms IA)",
+                            _format_log_line(result, debug=debug, app_name=win.app_name),
                             flush=True,
                         )
-                        was_idle = True
-                    elapsed = time.perf_counter() - loop_start
-                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
-                    continue
 
-                was_idle = False
-                try:
-                    result = analyzer.analyze_frame(frame_rgb)
-                except Exception:
-                    traceback.print_exc()
-                    self._stop_event.wait(interval)
-                    continue
-
-                last_identity = win.identity
-                last_geometry = win.geometry
-                last_analyzed_rgb = frame_rgb
-
-                should_blur = hysteresis.update(result)
-                print(_format_log_line(result, debug=debug, app_name=win.app_name), flush=True)
-
-                if should_blur:
-                    top_score = float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
-                    payload = build_window_blur_payload(
-                        frame_rgb=frame_rgb,
-                        geometry=win.geometry,
-                        category=result["category"],
-                        score=top_score,
-                        app_name=win.app_name,
+                        if should_blur:
+                            top_score = (
+                                float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
+                            )
+                            built = build_window_blur_payload(
+                                frame_rgb=crop_rgb,
+                                geometry=win.geometry,
+                                category=result["category"],
+                                score=top_score,
+                                app_name=win.app_name,
+                                window_key=win.identity,
+                            )
+                            state.last_blurred_rgb = built.blurred_rgb
+                            state.last_category = result["category"]
+                            state.last_score = top_score
+                        else:
+                            state.last_blurred_rgb = None
+                elif debug and not was_all_idle and decision.mode == PowerMode.ACTIVE:
+                    blurred_count = sum(
+                        1 for s in window_states.values() if s.hysteresis.active
                     )
-                    self.window_blur_ready.emit(payload)
-                else:
-                    self.window_blur_ready.emit(None)
+                    print(
+                        f"[PAUSE:{analyzer.model_name}] {len(visible_windows)} fenêtre(s) fixe(s) "
+                        f"({blurred_count} floutée(s), 0 ms IA)",
+                        flush=True,
+                    )
+                    was_all_idle = True
+
+                # Build active blur payloads with Z-order occlusion rects so foreground safe
+                # windows remain sharp while background unsafe windows stay blurred.
+                payloads: list[WindowBlurPayload] = []
+                for idx, win in enumerate(visible_windows):
+                    state = window_states.get(win.identity)
+                    if state is None or not state.hysteresis.active or state.last_blurred_rgb is None:
+                        continue
+                    occluders = compute_occluding_rects(win, visible_windows[:idx])
+                    payloads.append(
+                        WindowBlurPayload(
+                            x=win.x,
+                            y=win.y,
+                            width=win.width,
+                            height=win.height,
+                            blurred_rgb=state.last_blurred_rgb,
+                            category=state.last_category,
+                            score=state.last_score,
+                            app_name=win.app_name,
+                            window_key=win.identity,
+                            occluding_rects=occluders,
+                        )
+                    )
+
+                sig = tuple(
+                    (
+                        p.window_key,
+                        p.x,
+                        p.y,
+                        p.width,
+                        p.height,
+                        p.occluding_rects,
+                        p.category,
+                        id(p.blurred_rgb),
+                    )
+                    for p in payloads
+                )
+                if sig != last_emitted_sig:
+                    last_emitted_sig = sig
+                    self.window_blurs_ready.emit(payloads)
 
                 elapsed = time.perf_counter() - loop_start
                 self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
@@ -492,8 +566,8 @@ def run_shield_with_blur(
         def run(self) -> None:
             interval = 1.0 / fps
             with mss.MSS() as sct:
-                if use_active_window:
-                    self._run_active_window_loop(sct, interval)
+                if use_multi_window:
+                    self._run_multi_window_loop(sct, interval)
                 else:
                     self._run_fullscreen_loop(sct, interval)
 
@@ -506,12 +580,8 @@ def run_shield_with_blur(
         overlay.widget.apply_patches,
         Qt.ConnectionType.QueuedConnection,
     )
-    worker.window_blur_ready.connect(
-        overlay.widget.apply_window_blur,
-        Qt.ConnectionType.QueuedConnection,
-    )
-    worker.window_geometry_ready.connect(
-        overlay.widget.reposition_window_blur,
+    worker.window_blurs_ready.connect(
+        overlay.widget.apply_window_blurs,
         Qt.ConnectionType.QueuedConnection,
     )
     worker.request_hide.connect(
@@ -550,7 +620,7 @@ def main() -> None:
     """CLI entry point for SafeVision Core Shield."""
     available_models = list_models()
     parser = argparse.ArgumentParser(
-        description="SafeVision Core Shield — détection locale ONNX, floutage & éco-veille"
+        description="SafeVision Core Shield — détection locale ONNX, multi-fenêtres & éco-veille"
     )
     parser.add_argument(
         "--model",
@@ -569,17 +639,17 @@ def main() -> None:
     parser.add_argument(
         "--blur",
         action="store_true",
-        help="Activer le floutage PySide6 sur la fenêtre active tant que son image ne change pas",
+        help="Activer le floutage PySide6 multi-fenêtres (toutes les fenêtres visibles, 0 ms si fixe)",
     )
     parser.add_argument(
         "--box-only",
         action="store_true",
-        help="Afficher uniquement un cadre coloré (sans flou) autour de la fenêtre / zone détectée",
+        help="Afficher uniquement un cadre coloré (sans flou) autour des fenêtres / zones détectées",
     )
     parser.add_argument(
         "--fullscreen-scan",
         action="store_true",
-        help="Analyser tout l'écran principal au lieu de suivre uniquement la fenêtre active",
+        help="Analyser tout l'écran principal au lieu du découpage multi-fenêtres",
     )
     parser.add_argument(
         "--zones",
@@ -591,6 +661,15 @@ def main() -> None:
         type=float,
         default=DEFAULT_DIFF_THRESHOLD,
         help=f"Seuil de changement visuel (0-255) pour relancer l'IA (défaut: {DEFAULT_DIFF_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--max-analyses",
+        type=int,
+        default=DEFAULT_MAX_INFERENCES_PER_TICK,
+        help=(
+            "Nombre max de fenêtres en mouvement analysées par tick en round-robin "
+            f"(défaut: {DEFAULT_MAX_INFERENCES_PER_TICK})"
+        ),
     )
     parser.add_argument(
         "--idle-timeout",
@@ -618,6 +697,7 @@ def main() -> None:
             fullscreen_scan=args.fullscreen_scan,
             diff_threshold=args.diff_threshold,
             idle_timeout=args.idle_timeout,
+            max_inferences_per_tick=args.max_analyses,
         )
     else:
         run_shield(

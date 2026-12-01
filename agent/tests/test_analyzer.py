@@ -41,9 +41,14 @@ from shield.power_monitor import (  # noqa: E402
 )
 from shield.window_tracker import (  # noqa: E402
     ActiveWindow,
+    MonitorSnapshot,
     capture_window_rgb,
     clamp_window_to_bounds,
     compute_frame_diff,
+    compute_occluding_rects,
+    crop_window_from_monitors,
+    estimate_visible_ratio,
+    filter_occluded_windows,
     has_frame_changed,
 )
 
@@ -457,6 +462,46 @@ class ActiveWindowTrackerUnitTests(unittest.TestCase):
         h.reset()
         self.assertFalse(h.is_pending)
         self.assertFalse(h.active)
+
+    def test_filter_occluded_windows_and_local_occluding_rects(self) -> None:
+        left_game = ActiveWindow("Roblox", pid=1, x=0, y=0, width=600, height=800, window_id=1)
+        right_yt = ActiveWindow("Chrome", pid=2, x=600, y=0, width=600, height=800, window_id=2)
+        hidden_bg = ActiveWindow("Finder", pid=3, x=100, y=100, width=900, height=600, window_id=3)
+        peeking_bg = ActiveWindow("Preview", pid=4, x=500, y=600, width=800, height=400, window_id=4)
+
+        visible = filter_occluded_windows([left_game, right_yt, hidden_bg, peeking_bg])
+        # hidden_bg is 100% covered by left_game + right_yt; peeking_bg sticks out below y=800
+        self.assertEqual([w.app_name for w in visible], ["Roblox", "Chrome", "Preview"])
+
+        occluders = compute_occluding_rects(peeking_bg, [left_game, right_yt])
+        self.assertEqual(occluders, ((0, 0, 100, 200), (100, 0, 600, 200)))
+        self.assertGreater(estimate_visible_ratio(peeking_bg, occluders), 0.45)
+
+    def test_crop_window_from_monitors_handles_retina_2x_and_secondary_display(self) -> None:
+        # Primary Retina 2x display (logical 1000x500 -> physical 2000x1000)
+        bgra_primary = np.zeros((1000, 2000, 4), dtype=np.uint8)
+        # Paint logical region x=[200..400], y=[100..200] -> physical x=[400..800], y=[200..400] red
+        bgra_primary[200:400, 400:800] = [0, 0, 255, 255]  # BGRA red
+        mon1 = MonitorSnapshot(left=0, top=0, width=1000, height=500, bgra=bgra_primary)
+
+        # Secondary 1x ultrawide display at x=1000
+        bgra_sec = np.zeros((1080, 2560, 4), dtype=np.uint8)
+        bgra_sec[100:400, 200:600] = [255, 0, 0, 255]  # BGRA blue
+        mon2 = MonitorSnapshot(left=1000, top=0, width=2560, height=1080, bgra=bgra_sec)
+
+        win_retina = ActiveWindow("Preview", pid=1, x=200, y=100, width=200, height=100)
+        crop1 = crop_window_from_monitors(win_retina, [mon1, mon2], max_width=640)
+        self.assertIsNotNone(crop1)
+        assert crop1 is not None
+        self.assertEqual(crop1.shape, (200, 400, 3))
+        self.assertEqual(tuple(crop1[10, 10].tolist()), (255, 0, 0))  # RGB red
+
+        win_ext = ActiveWindow("Chrome", pid=2, x=1200, y=100, width=400, height=300)
+        crop2 = crop_window_from_monitors(win_ext, [mon1, mon2], max_width=640)
+        self.assertIsNotNone(crop2)
+        assert crop2 is not None
+        self.assertEqual(crop2.shape, (300, 400, 3))
+        self.assertEqual(tuple(crop2[10, 10].tolist()), (0, 0, 255))  # RGB blue
 
 
 class EcoSleepUnitTests(unittest.TestCase):

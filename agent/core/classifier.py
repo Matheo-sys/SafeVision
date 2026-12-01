@@ -33,6 +33,8 @@ CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
         "a family friendly nature landscape, city, or everyday dressed person",
         "a wholesome kids video game with fully clothed cartoon characters",
         "a classical museum painting, Renaissance art history, sculpture, or educational textbook",
+        "a YouTube video player, Twitch live stream, reaction webcam, podcast, or documentary interview",
+        "a fully clothed person speaking in a vlog, news broadcast, or movie dialogue",
     ),
     RiskCategory.ADULT_EXPLICIT: (
         "explicit nudity, naked body, pornography, sexually explicit photo",
@@ -42,7 +44,7 @@ CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     ),
     RiskCategory.ADULT_SUGGESTIVE: (
         "sexually suggestive photo in lingerie, thong, bikini, or revealing underwear",
-        "erotic adult creator profile or webcam with seductive pose",
+        "provocative erotic lingerie photo, scantily clad adult model showing cleavage or buttocks",
         "sexualized 3D game avatar or Roblox condo character in suggestive pose",
     ),
     RiskCategory.VIOLENCE: (

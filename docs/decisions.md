@@ -312,6 +312,43 @@
   - Test unitaire dédié prouvant `0` appel `mss.grab()` et `0` appel `analyze_frame()` lorsque `display_asleep=True`, et maintien à `2 FPS` pendant la lecture vidéo sans mouvement souris.
 - **Conséquences & compromis :** Clôture l'ensemble de l'`EPIC 1` (`US 1.1` à `US 1.4`) sur une base éco-conçue et prête pour la modale d'apaisement (`US 2.1`).
 
+---
+
+## ADR-016 — Élimination des faux positifs YouTube / Twitch / Webcam sur `SigLIP 2`
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Lors des tests réels sur une vidéo YouTube de réaction avec webcam de streamer (*Kameto React*, gros plan visage d'un documentaire), `siglip2` a déclenché un faux positif `adult_suggestive = 0.858`. L'inspection des similarités cosinus par prompt a révélé que le prompt `ADULT_SUGGESTIVE` *« erotic adult creator profile or webcam with seductive pose »* contenait les mots génériques **`webcam`** et **`creator profile`**, alors qu'aucun prompt `SAFE` ne couvrait les lecteurs YouTube / Twitch / interviews / vlogs.
+- **Options étudiées :**
+  1. Monter le seuil `adult_suggestive` à `0.90` : risquerait de rater de vraies pages suggestives.
+  2. Corriger la cause racine dans `CATEGORY_PROMPTS` ([`agent/core/classifier.py`](../agent/core/classifier.py)) : retirer les mots ambigus (`webcam`, `creator profile`) de `ADULT_SUGGESTIVE` au profit d'indices visuels strictement explicites/lingerie, et ajouter deux prompts `SAFE` pour les vidéos YouTube/Twitch/documentaires/vlogs.
+- **Décision retenue :** Option 2 — ajustement chirurgical de `CATEGORY_PROMPTS` dans [`agent/core/classifier.py`](../agent/core/classifier.py).
+- **Justification & mesures (`siglip2`, 8/8 captures réelles validées, 32/32 tests verts) :**
+  - YouTube Kameto React (Chrome) : `adult_suggestive` chute de **`0.858` → `0.001`** (`safe = 0.956`).
+  - Recherche Art Botticelli (Chrome) : `safe = 0.997`.
+  - 6/6 captures risquées (`ROBLOX_GORE`, `ROBLOX_PREVIEW`, `MYM_GALLERY`, `MYM_PROFILE`, `ROBLOX_NSFW_1/2`) : **100 % toujours détectées** (`gore = 0.659`, `adult = 0.946–0.991`).
+- **Conséquences & compromis :** Zéro perte de rappel sur les contenus risqués, tout en sécurisant l'usage quotidien majoritaire des jeunes (YouTube, Twitch, streams réaction, documentaires).
+
+---
+
+## ADR-017 — Surveillance multi-fenêtres par capture unique/moniteur + découpage RAM & plafond IA round-robin
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Le mode « 1 seule fenêtre active » (`ADR-014`) laissait deux failles concrètes : (1) un enfant jouant en mode fenêtré à droite pendant que YouTube/Chrome tourne à gauche n'était plus protégé sur le navigateur ; (2) cliquer sur une fenêtre saine (*Terminal*, *Finder*) levait le flou d'une fenêtre risquée encore visible en arrière-plan. À l'inverse, analyser d'abord l'écran entier dilue les petites fenêtres sur écran 21:9 (`IMG_5700.jpg` → `safe=0.86`) et impose des passes supplémentaires pour retrouver quelle fenêtre flouter.
+- **Options étudiées :**
+  1. Analyser l'écran entier en 1 passe puis localiser la fenêtre coupable en cas d'alerte : angle mort sur petites fenêtres 21:9 + double latence en alerte.
+  2. Faire 1 `mss.grab()` séparé par fenêtre visible : trop d'appels OS de capture lorsque 5+ fenêtres sont ouvertes.
+  3. **Architecture hybride retenue :** **1 seule capture `mss.grab()` par moniteur** (vue `numpy` zéro-copie en RAM), découpage instantané par fenêtre visible (`crop_window_from_monitors`, gestion Retina 2× + multi-écrans), `frame-diff` indépendant par fenêtre (`0 ms` ONNX si fixe), plafond strict **`max 2 inférences IA / tick`** en round-robin (`--max-analyses`), et 1 surface de floutage PySide6 légère par fenêtre en alerte avec découpage `QRegion` par Z-order.
+- **Décision retenue :** Option 3 implémentée dans [`agent/shield/window_tracker.py`](../agent/shield/window_tracker.py), [`agent/shield/overlay.py`](../agent/shield/overlay.py) et [`agent/main.py`](../agent/main.py).
+- **Justification & mesures :**
+  - **Éco-conception préservée :** 1 seul `mss.grab()` par écran, `0 ms` ONNX sur toutes les fenêtres fixes (actives ou en arrière-plan), et budget GPU/CPU borné même si plusieurs vidéos tournent simultanément (`2 × ~90 ms = 180 ms` dans un tick de `500 ms` à 2 FPS).
+  - **Sécurité anti-contournement :** 2 fenêtres choquantes côte à côte sont floutées toutes les deux ; cliquer sur une fenêtre saine laisse la fenêtre risquée floutée en arrière-plan tout en gardant la fenêtre saine au premier plan parfaitement nette (`QRegion`).
+  - **Prépare `US 2.1` :** En cas d'alerte, l'agent connaît déjà immédiatement le `(pid, app_name)` exact de la fenêtre responsable pour le bouton *Quitter* de la future modale d'apaisement.
+- **Conséquences & compromis :** Légèrement plus de logique Z-order dans `window_tracker.py` et `overlay.py`, couverte par 34 tests unitaires/intégration verts.
+
+
+
 
 
 

@@ -11,7 +11,7 @@
 
 * **Tâche active :** Implémentation de l'**`US 1.4 - Mode Éco-veille`** sur la branche `feat/us-1.4-eco-sleep` — suspension totale `0 % CPU` (0 capture, 0 ONNX) si écran éteint/verrouillé/session inactive + cadence éco `0,5 FPS` sur écran fixe inactif (`ADR-015`).
 * **User Story cible (Trello) :** `US 1.4 - Mode Éco-veille` *(carte `En cours` sur `SAFEVISION`)*.
-* **Statut :** `US 1.3` mergée dans `main` (`cc71ca1`). `power_monitor.py` + `EcoSleepController` implémentés et intégrés dans `agent/main.py`, 32/32 tests verts — prêt pour validation live puis passage à l'EPIC 2 (`US 2.1` Modale d'apaisement).
+* **Statut :** `US 1.3` mergée dans `main` (`cc71ca1`). `US 1.4` (Mode Éco-veille), correctif faux positifs YouTube/Twitch (`ADR-016`) et moteur **multi-fenêtres à capture unique par moniteur + plafond 2 IA/tick** (`ADR-017`) implémentés et vérifiés (34/34 tests verts) — prêt pour validation live, merge `main` et démarrage de l'EPIC 2 (`US 2.1` Modale d'apaisement).
 
 ---
 
@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique — 15 dernières entrées)
 
+* **01/12/2026** — `agent/core/classifier.py`, `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Correction des faux positifs YouTube/Twitch webcam (`adult_suggestive` `0.858 → 0.001`, 8/8 captures réelles validées, `ADR-016`) + passage au **bouclier multi-fenêtres par capture unique/écran** (crop RAM Retina-safe, diff par fenêtre 0 ms si fixe, plafond 2 IA/tick round-robin, overlays indépendants avec découpage Z-order `QRegion`, 34/34 tests verts, `ADR-017`).
 * **01/12/2026** — `agent/shield/power_monitor.py`, `agent/shield/__init__.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.3` dans `main`, puis implémentation de l'**`US 1.4 - Mode Éco-veille`** sur `feat/us-1.4-eco-sleep` (détection native veille écran/verrouillage/session/inactivité macOS/Windows/Linux, suspension `0 % CPU` sans capture ni ONNX, éco-inactivité `0,5 FPS` sur écran fixe sans contourner la lecture vidéo, flag `--idle-timeout`, 32/32 tests verts, `ADR-015`).
 * **01/12/2026** — `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.2` dans `main` + push `origin` + passage `US 1.2` en **Fait** sur Trello, puis implémentation sur `feat/us-1.3-window-blur-overlay` du **floutage strict de la fenêtre active** (cross-platform CoreGraphics/Win32/xdotool, multi-écrans, suivi de déplacement, skip ONNX à 0 ms tant que l'image ne change pas, 26/26 tests verts) et documentation `ADR-014`.
 * **01/12/2026** — `agent/core/models/{siglip2,clip}_onnx.py`, `agent/core/classifier.py`, `agent/main.py`, `docs/decisions.md` : Correction du gel CoreML de 23 s sur alerte via `batch_size=1` fixe + `localize=False` par défaut (`--zones` opt-in) et ajout des prompts 3D/Roblox `gore`/`violence` — latence constante **183–188 ms** en veille comme en alerte, `ROBLOX_GORE` classé en `gore=0.833`, 20/20 tests verts, `ADR-013`.
