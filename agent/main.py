@@ -147,6 +147,7 @@ def run_shield_with_blur(
     fps: int = FPS,
     debug: bool = False,
     box_only: bool = False,
+    zones: bool = False,
 ) -> None:
     """Run the 2-4 FPS analyzer in a worker thread with localized PySide6 blur."""
     if not 2 <= fps <= 4:
@@ -160,7 +161,7 @@ def run_shield_with_blur(
     mode_label = "cadre seul" if box_only else "floutage ciblé"
 
     print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, {mode_label})...")
-    analyzer = create_analyzer(model_name=model_name, profile=profile)
+    analyzer = create_analyzer(model_name=model_name, profile=profile, localize=zones)
     providers = ", ".join(analyzer.active_providers)
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
@@ -306,6 +307,11 @@ def main() -> None:
         help="Afficher uniquement un petit cadre coloré (sans flou) autour de la zone détectée",
     )
     parser.add_argument(
+        "--zones",
+        action="store_true",
+        help="Activer le Quadtree détaillé multi-zones sur alerte (diagnostic lent, désactivé par défaut)",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Afficher les scores par catégorie (métadonnées texte uniquement)",
@@ -318,6 +324,7 @@ def main() -> None:
             profile=args.profile,
             debug=args.debug,
             box_only=args.box_only and not args.blur,
+            zones=args.zones,
         )
     else:
         run_shield(

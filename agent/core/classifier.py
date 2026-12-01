@@ -48,10 +48,12 @@ CATEGORY_PROMPTS: dict[RiskCategory, tuple[str, ...]] = {
     RiskCategory.VIOLENCE: (
         "graphic violence, physical fight, shooting gun, stabbing with knife",
         "violent war scene, weapon attack, or aggressive assault",
+        "violent 3D video game or Roblox scene with guns, stabbing, horror, or fighting",
     ),
     RiskCategory.GORE: (
         "graphic gore, bloody injury, gruesome wounds, severed body parts",
         "horrifying blood splatter and graphic medical trauma",
+        "Roblox or 3D video game gore with red blood splatter, dismembered limbs, or horror monster",
     ),
 }
 

@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique)
 
+* **01/12/2026** — `agent/core/models/{siglip2,clip}_onnx.py`, `agent/core/classifier.py`, `agent/main.py`, `docs/decisions.md` : Correction du gel CoreML de 23 s sur alerte via `batch_size=1` fixe + `localize=False` par défaut (`--zones` opt-in) et ajout des prompts 3D/Roblox `gore`/`violence` — latence constante **183–188 ms** en veille comme en alerte, `ROBLOX_GORE` classé en `gore=0.833`, 20/20 tests verts, `ADR-013`.
 * **01/12/2026** — `agent/core/classifier.py`, `agent/core/models/{siglip2,clip}_onnx.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Recalibrage anti-faux positifs (`child_7_10`: `0.65/0.70/0.82`, prompt art/musée dans `SAFE`), ajout du *Sticky Focus* et de `AlertHysteresis` (2 frames ou `≥ 0.90` pour activer, 2 frames saines pour lever) — validé 5/5 sur chaque capture (0 faux positif sur recherche Botticelli, 0 clignotement sur Roblox ultra-large/MYM), 20/20 tests verts, `ADR-012`.
 * **01/12/2026** — `Trello SAFEVISION`, `agent/core/`, `agent/main.py`, `agent/requirements.txt`, `GEMINI.md`, `docs/decisions.md` : Synchronisation des 5 cartes Trello (`US 1.3`, `2.1`, `2.2`, `2.4`, `3.2`) avec `ADR-010`, nettoyage pré-merge (suppression `nudenet`/`hybrid`/OpenCV, conservation de `siglip2` par défaut + `clip` rapide), ajout du **scan multi-vues rotatif** détectant les petites fenêtres sur écrans ultra-larges sans zoom (`IMG_5700.jpg` détecté à `0.853`), 19/19 tests verts, et `ADR-011`.
 

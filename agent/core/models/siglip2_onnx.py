@@ -18,6 +18,7 @@ from ..base import (
     AnalysisResult,
     BaseAnalyzer,
     RegionBox,
+    clamp_region,
     localize_quadtree_tight,
     select_probe_decision,
 )
@@ -96,7 +97,7 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         providers: Sequence[str] | None = None,
         model_dir: Path | str | None = None,
         custom_thresholds: Mapping[str, float] | None = None,
-        localize: bool = True,
+        localize: bool = False,
         max_quadtree_depth: int = 3,
         multi_view: bool = True,
     ) -> None:
@@ -175,11 +176,16 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
         return unit_embeds, slices
 
     def _score_batch(self, pixel_batch: NDArray[np.float32]) -> list[dict[str, float]]:
-        """Run one batched SigLIP 2 ONNX vision pass and return category probabilities."""
-        image_embeds: NDArray[np.float32] = self._vision_session.run(
-            ["pooler_output"], {self._vision_input_name: pixel_batch}
-        )[0].astype(np.float32)
+        """Run fixed batch_size=1 ONNX vision passes to avoid CoreML recompilation stalls."""
+        embed_rows: list[NDArray[np.float32]] = []
+        for idx in range(pixel_batch.shape[0]):
+            single = np.ascontiguousarray(pixel_batch[idx : idx + 1], dtype=np.float32)
+            emb: NDArray[np.float32] = self._vision_session.run(
+                ["pooler_output"], {self._vision_input_name: single}
+            )[0].astype(np.float32)
+            embed_rows.append(emb)
 
+        image_embeds = np.concatenate(embed_rows, axis=0)
         norms = np.linalg.norm(image_embeds, axis=-1, keepdims=True)
         image_units = image_embeds / np.maximum(norms, 1e-12)
         all_sims = image_units @ self._prompt_embeddings.T
@@ -226,13 +232,16 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
     def analyze_frame(self, img_rgb: NDArray[np.uint8]) -> AnalysisResult:
         """Analyze an in-memory RGB frame using full + rotating focus view probe."""
         start = time.perf_counter()
+        trigger_box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
         if self.multi_view:
             focus_box = FOCUS_PROBE_VIEWS[self._probe_index]
             evaluated = self._evaluate_boxes(img_rgb, [(0.0, 0.0, 1.0, 1.0), focus_box])
             decision = select_probe_decision([dec for _, dec in evaluated])
-            # Sticky focus: stay locked on the alerting view until it returns safe,
-            # avoiding strobe flicker when the next quadrant is empty wallpaper.
-            if not bool(decision["is_unsafe"]):
+            if bool(decision["is_unsafe"]):
+                # Reuse the triggering view directly (0 ms overhead vs quadtree).
+                trigger_box = focus_box if bool(evaluated[1][1]["is_unsafe"]) else (0.0, 0.0, 1.0, 1.0)
+            else:
+                # Sticky focus: advance rotation only when the current view is safe.
                 self._probe_index = (self._probe_index + 1) % len(FOCUS_PROBE_VIEWS)
         else:
             pixel_values = preprocess_siglip2_rgb(img_rgb)
@@ -240,8 +249,22 @@ class Siglip2OnnxAnalyzer(BaseAnalyzer):
             decision = self.classifier.evaluate(raw_scores)
 
         regions: list[RegionBox] = []
-        if bool(decision["is_unsafe"]) and self.localize:
-            regions = self.localize_regions(img_rgb)
+        if bool(decision["is_unsafe"]):
+            if self.localize:
+                regions = self.localize_regions(img_rgb)
+            else:
+                alerts_list = decision["alerts"]
+                top_score = float(alerts_list[0]["score"]) if isinstance(alerts_list, list) and alerts_list else 0.0
+                regions = [
+                    clamp_region(
+                        trigger_box[0],
+                        trigger_box[1],
+                        trigger_box[2],
+                        trigger_box[3],
+                        category=str(decision["category"]),
+                        score=top_score,
+                    )
+                ]
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {

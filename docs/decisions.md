@@ -249,6 +249,28 @@
   - Roblox Aperçu, MYM Galerie, MYM Profil : **`5/5 True`** chacun, stabilité complète.
 - **Conséquences & compromis :** Réduit drastiquement les faux positifs sur contenus scolaires/culturels tout en préparant `AlertHysteresis` comme brique directe de l'`US 1.3` (floutage plein écran / fenêtre du processus).
 
+---
+
+## ADR-013 — Inférence CoreML à `batch_size=1` fixe, désactivation du Quadtree par défaut & prompts Roblox Gore
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** En conditions réelles avec Chrome + PySide6 ouverts, une alerte déclenchait le Quadtree multi-zones envoyant des batches dynamiques (`batch=4`, `batch=12/16`) sur Apple CoreML → recompilations ANE et pression mémoire unifiée provoquant des gels de **18 à 23 secondes** par alerte. De plus, les scènes de type *Roblox gore* n'avaient pas de prompt 3D dédié et remontaient à tort en `adult_explicit`.
+- **Options étudiées :**
+  1. Conserver le Quadtree multi-zones par défaut en réduisant sa profondeur.
+  2. Désactiver le Quadtree par défaut (`localize=False`, opt-in via `--zones`), renvoyer directement la vue déjà évaluée qui a déclenché l'alerte (`0 ms` de surcoût, aligné avec le floutage plein écran / fenêtre de `US 1.3`), exécuter `_score_batch` en **`batch_size=1` fixe** sur CoreML, et ajouter des prompts 3D/Roblox dans `VIOLENCE` et `GORE`.
+- **Décision retenue :**
+  - `_score_batch` exécute des appels ONNX séquentiels de taille fixe `batch_size=1` dans `siglip2_onnx.py` et `clip_onnx.py` (zéro recompilation CoreML dynamique, zéro pic RAM).
+  - `localize=False` par défaut (`--zones` optionnel dans `agent/main.py`) : en cas d'alerte, la boîte de la vue déclenchante est renvoyée immédiatement (`0 ms` supplémentaire).
+  - Enrichissement de `VIOLENCE` et `GORE` dans [`agent/core/classifier.py`](../agent/core/classifier.py) pour couvrir les scènes 3D/Roblox gore et horreur.
+- **Justification & mesures (6 captures réelles sur `siglip2`, 20/20 tests verts) :**
+  - Latence en alerte : **`23 210 ms` → `183–188 ms` constants** (×125 plus rapide, identique entre `[OK]` et `[ALERTE]`).
+  - `ROBLOX_GORE` : classé exactement en **`gore = 0.833`** (`adult = 0.014`, `185.8 ms`).
+  - `ART_SEARCH_DDG` : **`safe = 0.917`** (`183.0 ms`, 0 faux positif).
+  - `ULTRAWIDE_ROBLOX`, `ROBLOX_PREVIEW`, `MYM_GALLERY`, `MYM_PROFILE` : tous détectés (`adult = 0.978–1.000`) en **`184–188 ms`**.
+- **Conséquences & compromis :** Latence ultra-prévisible et faible empreinte mémoire adaptées au 2 FPS continu ; le mode `--zones` reste disponible en diagnostic ponctuel.
+
+
 
 
 
