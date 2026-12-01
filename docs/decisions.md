@@ -270,6 +270,29 @@
   - `ULTRAWIDE_ROBLOX`, `ROBLOX_PREVIEW`, `MYM_GALLERY`, `MYM_PROFILE` : tous détectés (`adult = 0.978–1.000`) en **`184–188 ms`**.
 - **Conséquences & compromis :** Latence ultra-prévisible et faible empreinte mémoire adaptées au 2 FPS continu ; le mode `--zones` reste disponible en diagnostic ponctuel.
 
+---
+
+## ADR-014 — Floutage ciblé de la fenêtre active & skip ONNX par diff perceptuel (`US 1.3`)
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** En usage réel (ex. image ouverte dans *Aperçu* ou navigateur sur un grand écran ultra-large 21:9), scanner tout le bureau dilue la fenêtre active, oblige à faire plusieurs passes IA et maintient l'inférence active même lorsque l'image affichée ne change pas. Le besoin produit (`US 1.3` + `ADR-010`) est de flouter **uniquement la fenêtre active** dès qu'un contenu inadapté y apparaît, de maintenir ce flou **sans relancer l'IA tant que l'image ne change pas**, et de le lever dès que l'utilisateur change d'image ou de fenêtre.
+- **Options étudiées :**
+  1. `osascript` / AppleScript sur macOS pour lire la fenêtre active : lent (~308 ms) et bloqué sans permission Accessibilité (`-10827`).
+  2. API système natives légères via `ctypes` stdlib (**macOS** `CoreGraphics` `CGWindowListCopyWindowInfo`, **Windows** `user32.GetForegroundWindow` / `GetWindowRect`, **Linux** `xdotool`) couplées à un diff perceptuel `64×64` en RAM (`< 0,2 ms`).
+- **Décision retenue :**
+  - Nouveau module [`agent/shield/window_tracker.py`](../agent/shield/window_tracker.py) (cross-platform Win/Mac/Linux, zéro dépendance pip, zéro permission Accessibilité sur macOS) retournant la géométrie exacte `(x, y, width, height)` de la fenêtre active, gérant le multi-écrans (bornes virtuelles `sct.monitors[0]`) et le calcul de changement visuel en RAM (`has_frame_changed`, seuil par défaut `2.5 / 255`).
+  - Extension de [`agent/shield/overlay.py`](../agent/shield/overlay.py) (`WindowBlurPayload`, `apply_window_blur`, `reposition_window_blur`) positionnant le widget PySide6 directement sur la géométrie `(x, y, w, h)` de la fenêtre active avec un message bienveillant en français, et suivant ses déplacements/redimensionnements sans relancer l'IA.
+  - Mode **fenêtre active par défaut** dans [`agent/main.py`](../agent/main.py) (`--blur` ; mode hérité conservé via `--fullscreen-scan` / `--zones`) :
+    - 1 seule passe ONNX `batch=1` (`multi_view=False`, `localize=False`) → **~90 ms** sur `siglip2` (**~27 ms** sur `clip`).
+    - Tant que l'image de la fenêtre active est inchangée (`has_frame_changed == False` et `not hysteresis.is_pending`) → **skip ONNX complet (0 ms GPU/ANE)** et maintien du flou.
+    - Suspension automatique lorsque l'écran est verrouillé (`loginwindow` ignoré) ou qu'aucune fenêtre applicative n'est au premier plan (`US 1.4` / éco-conception).
+- **Justification & mesures :**
+  - Élimine définitivement le problème des petites fenêtres non détectées sur écrans ultra-larges (la fenêtre active remplit 100 % du champ `224×224`).
+  - Divise par 2 la latence par analyse (~185 ms → ~90 ms sur `siglip2`) et tombe à **0 % GPU/ANE** dès que la fenêtre est fixe.
+- **Conséquences & compromis :** L'overlay click-through permet de changer d'image/onglet sous le flou pendant cette phase `US 1.3` ; la modale bloquante d'apaisement (`Quitter` / `5 s` / `PIN parent`) viendra s'y greffer directement dans `US 2.1` / `US 2.2`.
+
+
 
 
 

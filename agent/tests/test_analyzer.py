@@ -29,7 +29,18 @@ from core.analyzer import (  # noqa: E402
 )
 from core.classifier import AgeProfile, ContentClassifier, RiskCategory  # noqa: E402
 from main import AlertHysteresis, capture_resized_rgb, run_shield  # noqa: E402
-from shield.overlay import build_blurred_region_patch  # noqa: E402
+from shield.overlay import (  # noqa: E402
+    build_blurred_region_patch,
+    build_window_blur_payload,
+    format_category_label_fr,
+)
+from shield.window_tracker import (  # noqa: E402
+    ActiveWindow,
+    capture_window_rgb,
+    clamp_window_to_bounds,
+    compute_frame_diff,
+    has_frame_changed,
+)
 
 
 class CapturePipelineUnitTests(unittest.TestCase):
@@ -354,6 +365,93 @@ class ModelRegistryAndRegionUnitTests(unittest.TestCase):
         self.assertEqual(patch.blurred_rgb.shape, (100, 120, 3))
         # Blurring a checkerboard dramatically collapses standard deviation
         self.assertLess(float(patch.blurred_rgb.std()), float(frame.std()) * 0.25)
+
+
+class ActiveWindowTrackerUnitTests(unittest.TestCase):
+    """Verify active-window clamping, in-RAM frame-diff skipping, and window blur payloads."""
+
+    def test_compute_frame_diff_zero_for_identical_and_high_for_changed(self) -> None:
+        frame_a = np.full((180, 240, 3), 40, dtype=np.uint8)
+        frame_b = frame_a.copy()
+        frame_c = np.full((180, 240, 3), 210, dtype=np.uint8)
+
+        self.assertEqual(compute_frame_diff(frame_a, frame_b), 0.0)
+        self.assertGreater(compute_frame_diff(frame_a, frame_c), 150.0)
+
+    def test_has_frame_changed_skips_static_noise_and_detects_real_change(self) -> None:
+        base = np.full((180, 240, 3), 100, dtype=np.uint8)
+        tiny_noise = base.copy()
+        tiny_noise[:4, :4] = 120  # Small cursor blink -> MAD << 2.5
+        changed = base.copy()
+        changed[:, :120] = 220  # Real visual switch
+
+        self.assertTrue(has_frame_changed(None, base))
+        self.assertFalse(has_frame_changed(base, tiny_noise, threshold=2.5))
+        self.assertTrue(has_frame_changed(base, changed, threshold=2.5))
+
+    def test_clamp_window_to_bounds_handles_multimonitor_and_offscreen(self) -> None:
+        virtual = {"left": -1512, "top": 0, "width": 4072, "height": 1440}
+        # Window partially off the left edge of a secondary display
+        win = ActiveWindow("Preview", pid=42, x=-1600, y=100, width=500, height=400, window_id=7)
+        clamped = clamp_window_to_bounds(win, virtual)
+        self.assertEqual(clamped, {"left": -1512, "top": 100, "width": 412, "height": 400})
+
+        # Completely off-screen window returns None
+        off = ActiveWindow("Preview", pid=42, x=9000, y=9000, width=300, height=300)
+        self.assertIsNone(clamp_window_to_bounds(off, virtual))
+
+    def test_capture_window_rgb_uses_clamped_bounds_and_preserves_rgb(self) -> None:
+        win = ActiveWindow("Preview", pid=10, x=200, y=100, width=800, height=600, window_id=9)
+        fake_grab = MagicMock()
+        fake_grab.size = (800, 600)
+        fake_grab.bgra = bytes([255, 0, 0, 255]) * (800 * 600)  # Pure blue in BGRA
+
+        fake_sct = MagicMock()
+        fake_sct.monitors = [{"left": 0, "top": 0, "width": 2560, "height": 1440}]
+        fake_sct.grab.return_value = fake_grab
+
+        frame = capture_window_rgb(fake_sct, win, max_width=400)
+        self.assertIsNotNone(frame)
+        assert frame is not None
+        self.assertEqual(frame.shape, (300, 400, 3))
+        self.assertEqual(tuple(frame[0, 0].tolist()), (0, 0, 255))
+        fake_sct.grab.assert_called_once_with(
+            {"left": 200, "top": 100, "width": 800, "height": 600}
+        )
+
+    def test_build_window_blur_payload_smooths_full_window_in_ram(self) -> None:
+        checker = np.zeros((240, 320, 3), dtype=np.uint8)
+        checker[::2, ::2] = 255
+        payload = build_window_blur_payload(
+            frame_rgb=checker,
+            geometry=(100, 200, 640, 480),
+            category="adult_explicit",
+            score=0.97,
+            app_name="Preview",
+        )
+        self.assertEqual((payload.x, payload.y, payload.width, payload.height), (100, 200, 640, 480))
+        self.assertEqual(payload.app_name, "Preview")
+        self.assertLess(float(payload.blurred_rgb.std()), float(checker.std()) * 0.20)
+        self.assertEqual(format_category_label_fr("gore"), "Image choquante")
+
+    def test_alert_hysteresis_pending_and_reset_on_window_switch(self) -> None:
+        h = AlertHysteresis(confirm_frames=2, clear_frames=1, instant_score=0.80)
+        mod_unsafe = {"is_unsafe": True, "alerts": [{"score": 0.70}]}
+        safe_res = {"is_unsafe": False, "alerts": []}
+
+        self.assertFalse(h.is_pending)
+        self.assertFalse(h.update(mod_unsafe))  # type: ignore[arg-type]
+        self.assertTrue(h.is_pending)
+        self.assertTrue(h.update(mod_unsafe))  # type: ignore[arg-type]
+        self.assertFalse(h.is_pending)
+        # Immediate release on 1 safe frame in active-window mode
+        self.assertFalse(h.update(safe_res))  # type: ignore[arg-type]
+        # Reset cleanly clears pending/active state on window switch
+        h.update(mod_unsafe)  # type: ignore[arg-type]
+        self.assertTrue(h.is_pending)
+        h.reset()
+        self.assertFalse(h.is_pending)
+        self.assertFalse(h.active)
 
 
 class LocalAnalyzerIntegrationTests(unittest.TestCase):

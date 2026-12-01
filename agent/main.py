@@ -1,8 +1,9 @@
-"""SafeVision Core Shield — pluggable local ONNX capture & localized blur loop."""
+"""SafeVision Core Shield — pluggable local ONNX capture & active-window blur loop."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import threading
@@ -17,7 +18,19 @@ from core.classifier import AgeProfile
 from core.registry import create_analyzer, list_models
 from numpy.typing import NDArray
 from PIL import Image
-from shield.overlay import BlurPatch, LocalizedBlurOverlay, build_blurred_region_patch
+from shield.overlay import (
+    BlurPatch,
+    LocalizedBlurOverlay,
+    build_blurred_region_patch,
+    build_window_blur_payload,
+)
+from shield.window_tracker import (
+    DEFAULT_DIFF_THRESHOLD,
+    ActiveWindow,
+    capture_window_rgb,
+    get_active_window,
+    has_frame_changed,
+)
 
 FPS: int = 2
 INTERVAL: float = 1.0 / FPS
@@ -39,6 +52,17 @@ class AlertHysteresis:
         self.active: bool = False
         self._unsafe_streak: int = 0
         self._safe_streak: int = 0
+
+    @property
+    def is_pending(self) -> bool:
+        """True when a moderate unsafe frame was seen and awaits confirmation on the next tick."""
+        return not self.active and self._unsafe_streak > 0
+
+    def reset(self) -> None:
+        """Reset alert state cleanly when focus switches to another application window."""
+        self.active = False
+        self._unsafe_streak = 0
+        self._safe_streak = 0
 
     def update(self, result: AnalysisResult) -> bool:
         """Return True when the alert state should be active on screen."""
@@ -63,7 +87,7 @@ def capture_resized_rgb(
     monitor: dict[str, int],
     max_width: int = MAX_CAPTURE_WIDTH,
 ) -> NDArray[np.uint8]:
-    """Capture the screen in RAM and downscale proportionally to RGB."""
+    """Capture a screen monitor in RAM and downscale proportionally to RGB."""
     sct_img = sct.grab(monitor)
     img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
 
@@ -75,20 +99,28 @@ def capture_resized_rgb(
     return np.ascontiguousarray(np.array(img, dtype=np.uint8))
 
 
-def _format_log_line(result: AnalysisResult, debug: bool) -> str:
+def _format_log_line(
+    result: AnalysisResult,
+    debug: bool,
+    app_name: str = "",
+) -> str:
     """Format console status strictly with anonymized metadata (no visual data)."""
+    source = f"{result['model_name']} | {app_name}" if app_name else result["model_name"]
     if result["is_unsafe"]:
+        if app_name:
+            return (
+                f"[ALERTE:{source}] Catégorie '{result['category']}' "
+                f"({result['inference_ms']} ms) -> {result['alerts']}"
+            )
         region_count = len(result["regions"])
         return (
-            f"[ALERTE:{result['model_name']}] Catégorie '{result['category']}' "
+            f"[ALERTE:{source}] Catégorie '{result['category']}' "
             f"({result['inference_ms']} ms, {region_count} zone(s)) -> {result['alerts']}"
         )
+    target = "Fenêtre saine" if app_name else "Écran sain"
     if debug:
-        return (
-            f"[OK:{result['model_name']}] Écran sain ({result['inference_ms']} ms) "
-            f"| scores={result['scores']}"
-        )
-    return f"[OK:{result['model_name']}] Écran sain ({result['inference_ms']} ms)"
+        return f"[OK:{source}] {target} ({result['inference_ms']} ms) | scores={result['scores']}"
+    return f"[OK:{source}] {target} ({result['inference_ms']} ms)"
 
 
 def run_shield(
@@ -148,25 +180,42 @@ def run_shield_with_blur(
     debug: bool = False,
     box_only: bool = False,
     zones: bool = False,
+    fullscreen_scan: bool = False,
+    diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
 ) -> None:
-    """Run the 2-4 FPS analyzer in a worker thread with localized PySide6 blur."""
+    """Run the 2-4 FPS analyzer in a worker thread with PySide6 blur overlay.
+
+    By default, tracks and blurs strictly the active application window and skips
+    ONNX inference while the window's pixels remain static (0% GPU/ANE when idle).
+    Pass ``fullscreen_scan=True`` (or ``zones=True``) for legacy full-monitor scanning.
+    """
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
 
     from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
     from PySide6.QtWidgets import QApplication
 
+    use_active_window = not (fullscreen_scan or zones)
+
     app = QApplication.instance() or QApplication(sys.argv)
     overlay = LocalizedBlurOverlay(show_labels=True, box_only=box_only)
-    mode_label = "cadre seul" if box_only else "floutage ciblé"
+    if use_active_window:
+        mode_label = "cadre fenêtre active" if box_only else "floutage fenêtre active"
+    else:
+        mode_label = "cadre plein écran" if box_only else "floutage plein écran"
 
     print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, {mode_label})...")
-    analyzer = create_analyzer(model_name=model_name, profile=profile, localize=zones)
+    analyzer = create_analyzer(
+        model_name=model_name,
+        profile=profile,
+        localize=zones,
+        multi_view=not use_active_window,
+    )
     providers = ", ".join(analyzer.active_providers)
     profile_value = profile.value if isinstance(profile, AgeProfile) else str(profile)
     print(
         f"Bouclier actif (modèle={analyzer.model_name}, {providers}, {fps} FPS, "
-        f"profil={profile_value}, overlay={mode_label}). Appuie sur Ctrl+C pour arrêter.\n"
+        f"profil={profile_value}, mode={mode_label}). Appuie sur Ctrl+C pour arrêter.\n"
     )
 
     # Probe capture exclusion support once before starting the capture loop.
@@ -174,8 +223,12 @@ def run_shield_with_blur(
     excluded = overlay.ensure_capture_exclusion()
     overlay.widget.hide()
 
+    own_pid = os.getpid()
+
     class _ShieldWorker(QObject):
         patches_ready = Signal(object)
+        window_blur_ready = Signal(object)
+        window_geometry_ready = Signal(object)
         request_hide = Signal(object)
         request_restore = Signal()
 
@@ -191,49 +244,159 @@ def run_shield_with_blur(
         def ack_ui(self) -> None:
             self._sync_event.set()
 
-        def run(self) -> None:
-            interval = 1.0 / fps
-            hysteresis = AlertHysteresis(confirm_frames=2, clear_frames=2, instant_score=0.90)
-            last_patches: list[BlurPatch] = []
-            with mss.MSS() as sct:
-                monitor = sct.monitors[1]
-                while not self._stop_event.is_set():
-                    loop_start = time.perf_counter()
+        def _capture_with_exclusion(self, grab_fn: Any) -> Any:
+            if not excluded:
+                self._sync_event.clear()
+                self.request_hide.emit(self.ack_ui)
+                self._sync_event.wait(timeout=0.1)
+            frame = grab_fn()
+            if not excluded:
+                self.request_restore.emit()
+            return frame
 
-                    # On Linux (no native capture exclusion), briefly hide overlay before grab.
-                    if not excluded:
-                        self._sync_event.clear()
-                        self.request_hide.emit(self.ack_ui)
-                        self._sync_event.wait(timeout=0.1)
+        def _run_active_window_loop(self, sct: Any, interval: float) -> None:
+            # Active-window captures fill the entire 224x224 view, so 0.80 triggers
+            # immediately (~90 ms) and clear_frames=1 lifts the blur as soon as the
+            # user switches to a safe image or another safe window.
+            hysteresis = AlertHysteresis(
+                confirm_frames=2,
+                clear_frames=1,
+                instant_score=0.80,
+            )
+            last_identity: tuple[int, int, str] | None = None
+            last_geometry: tuple[int, int, int, int] | None = None
+            last_analyzed_rgb: NDArray[np.uint8] | None = None
+            was_idle: bool = False
 
-                    frame_rgb = capture_resized_rgb(sct, monitor)
+            while not self._stop_event.is_set():
+                loop_start = time.perf_counter()
 
-                    if not excluded:
-                        self.request_restore.emit()
-
-                    try:
-                        result = analyzer.analyze_frame(frame_rgb)
-                    except Exception:
-                        traceback.print_exc()
-                        self._stop_event.wait(interval)
-                        continue
-
-                    should_blur = hysteresis.update(result)
-                    print(_format_log_line(result, debug=debug), flush=True)
-
-                    if should_blur:
-                        if result["is_unsafe"] and result["regions"]:
-                            last_patches = [
-                                build_blurred_region_patch(frame_rgb, region)
-                                for region in result["regions"]
-                            ]
-                        self.patches_ready.emit(last_patches)
-                    else:
-                        last_patches = []
-                        self.patches_ready.emit([])
-
+                win: ActiveWindow | None = get_active_window(exclude_pid=own_pid)
+                if win is None:
+                    # Desktop focused or lockscreen active (loginwindow ignored):
+                    # suspend ONNX automatically and ensure no stale blur remains.
+                    if last_identity is not None or hysteresis.active:
+                        hysteresis.reset()
+                        last_identity = None
+                        last_geometry = None
+                        last_analyzed_rgb = None
+                        self.window_blur_ready.emit(None)
+                        if debug:
+                            print(
+                                f"[PAUSE:{analyzer.model_name}] Aucune fenêtre active — analyse suspendue",
+                                flush=True,
+                            )
                     elapsed = time.perf_counter() - loop_start
                     self._stop_event.wait(max(0.0, interval - elapsed))
+                    continue
+
+                frame_rgb = self._capture_with_exclusion(lambda: capture_window_rgb(sct, win))
+                if frame_rgb is None:
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, interval - elapsed))
+                    continue
+
+                window_switched = win.identity != last_identity
+                if window_switched:
+                    hysteresis.reset()
+                    last_analyzed_rgb = None
+                    was_idle = False
+
+                need_inference = (
+                    window_switched
+                    or hysteresis.is_pending
+                    or has_frame_changed(last_analyzed_rgb, frame_rgb, threshold=diff_threshold)
+                )
+
+                if not need_inference:
+                    # Window pixels did not change: keep current state at 0 ms ONNX cost.
+                    if hysteresis.active and win.geometry != last_geometry:
+                        self.window_geometry_ready.emit(win.geometry)
+                    last_geometry = win.geometry
+                    if debug and not was_idle:
+                        state = "flou maintenu" if hysteresis.active else "fenêtre saine"
+                        print(
+                            f"[PAUSE:{analyzer.model_name} | {win.app_name}] "
+                            f"Image inchangée ({state}, 0 ms IA)",
+                            flush=True,
+                        )
+                        was_idle = True
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, interval - elapsed))
+                    continue
+
+                was_idle = False
+                try:
+                    result = analyzer.analyze_frame(frame_rgb)
+                except Exception:
+                    traceback.print_exc()
+                    self._stop_event.wait(interval)
+                    continue
+
+                last_identity = win.identity
+                last_geometry = win.geometry
+                last_analyzed_rgb = frame_rgb
+
+                should_blur = hysteresis.update(result)
+                print(_format_log_line(result, debug=debug, app_name=win.app_name), flush=True)
+
+                if should_blur:
+                    top_score = float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
+                    payload = build_window_blur_payload(
+                        frame_rgb=frame_rgb,
+                        geometry=win.geometry,
+                        category=result["category"],
+                        score=top_score,
+                        app_name=win.app_name,
+                    )
+                    self.window_blur_ready.emit(payload)
+                else:
+                    self.window_blur_ready.emit(None)
+
+                elapsed = time.perf_counter() - loop_start
+                self._stop_event.wait(max(0.0, interval - elapsed))
+
+        def _run_fullscreen_loop(self, sct: Any, interval: float) -> None:
+            monitor = sct.monitors[1]
+            hysteresis = AlertHysteresis(confirm_frames=2, clear_frames=2, instant_score=0.90)
+            last_patches: list[BlurPatch] = []
+
+            while not self._stop_event.is_set():
+                loop_start = time.perf_counter()
+
+                frame_rgb = self._capture_with_exclusion(lambda: capture_resized_rgb(sct, monitor))
+
+                try:
+                    result = analyzer.analyze_frame(frame_rgb)
+                except Exception:
+                    traceback.print_exc()
+                    self._stop_event.wait(interval)
+                    continue
+
+                should_blur = hysteresis.update(result)
+                print(_format_log_line(result, debug=debug), flush=True)
+
+                if should_blur:
+                    if result["is_unsafe"] and result["regions"]:
+                        last_patches = [
+                            build_blurred_region_patch(frame_rgb, region)
+                            for region in result["regions"]
+                        ]
+                    self.patches_ready.emit(last_patches)
+                else:
+                    last_patches = []
+                    self.patches_ready.emit([])
+
+                elapsed = time.perf_counter() - loop_start
+                self._stop_event.wait(max(0.0, interval - elapsed))
+
+        def run(self) -> None:
+            interval = 1.0 / fps
+            with mss.MSS() as sct:
+                if use_active_window:
+                    self._run_active_window_loop(sct, interval)
+                else:
+                    self._run_fullscreen_loop(sct, interval)
 
     worker_thread = QThread()
     worker = _ShieldWorker()
@@ -242,6 +405,14 @@ def run_shield_with_blur(
     # QueuedConnection guarantees all QWidget/AppKit updates execute on the main GUI thread.
     worker.patches_ready.connect(
         overlay.widget.apply_patches,
+        Qt.ConnectionType.QueuedConnection,
+    )
+    worker.window_blur_ready.connect(
+        overlay.widget.apply_window_blur,
+        Qt.ConnectionType.QueuedConnection,
+    )
+    worker.window_geometry_ready.connect(
+        overlay.widget.reposition_window_blur,
         Qt.ConnectionType.QueuedConnection,
     )
     worker.request_hide.connect(
@@ -280,7 +451,7 @@ def main() -> None:
     """CLI entry point for SafeVision Core Shield."""
     available_models = list_models()
     parser = argparse.ArgumentParser(
-        description="SafeVision Core Shield — banc de test multi-modèles + floutage ciblé"
+        description="SafeVision Core Shield — détection locale ONNX + floutage fenêtre active"
     )
     parser.add_argument(
         "--model",
@@ -299,22 +470,33 @@ def main() -> None:
     parser.add_argument(
         "--blur",
         action="store_true",
-        help="Activer le floutage ciblé (PySide6) uniquement sur les zones en alerte",
+        help="Activer le floutage PySide6 sur la fenêtre active tant que son image ne change pas",
     )
     parser.add_argument(
         "--box-only",
         action="store_true",
-        help="Afficher uniquement un petit cadre coloré (sans flou) autour de la zone détectée",
+        help="Afficher uniquement un cadre coloré (sans flou) autour de la fenêtre / zone détectée",
+    )
+    parser.add_argument(
+        "--fullscreen-scan",
+        action="store_true",
+        help="Analyser tout l'écran principal au lieu de suivre uniquement la fenêtre active",
     )
     parser.add_argument(
         "--zones",
         action="store_true",
-        help="Activer le Quadtree détaillé multi-zones sur alerte (diagnostic lent, désactivé par défaut)",
+        help="Activer le Quadtree détaillé multi-zones plein écran (diagnostic lent)",
+    )
+    parser.add_argument(
+        "--diff-threshold",
+        type=float,
+        default=DEFAULT_DIFF_THRESHOLD,
+        help=f"Seuil de changement visuel (0-255) pour relancer l'IA (défaut: {DEFAULT_DIFF_THRESHOLD})",
     )
     parser.add_argument(
         "--debug",
         action="store_true",
-        help="Afficher les scores par catégorie (métadonnées texte uniquement)",
+        help="Afficher les scores par catégorie et l'état de pause IA (métadonnées texte uniquement)",
     )
     args = parser.parse_args()
 
@@ -325,6 +507,8 @@ def main() -> None:
             debug=args.debug,
             box_only=args.box_only and not args.blur,
             zones=args.zones,
+            fullscreen_scan=args.fullscreen_scan,
+            diff_threshold=args.diff_threshold,
         )
     else:
         run_shield(
