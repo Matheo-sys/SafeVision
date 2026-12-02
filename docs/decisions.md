@@ -385,6 +385,24 @@
 - **Justification & mesures :** Élimine définitivement le spam d'alertes tout en restant 100 % transparent et non punitif envers l'enfant (il est toujours averti une fois avant le verrouillage parental) et 100 % conforme RGPD (l'événement `parent_burst_alert` ne contient jamais d'image ni d'URL). Couvert par tests unitaires + UI offscreen (**51/51 tests verts**).
 - **Conséquences & compromis :** L'envoi effectif de l'e-mail/notification `parent_burst_alert` vers le parent sera branché côté API (`US 3.2`) en même temps que `pin_bruteforce_attempt`, et le déverrouillage réel par pavé PIN sera branché dans la carte suivante (`US 2.2`).
 
+---
+
+## ADR-020 — Authentification locale par Code PIN Parent (`scrypt` OWASP + `.env`), pause 15 min & anti-bruteforce (`US 2.2`)
+- **Date :** 02/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Implémenter l'`US 2.2 — Déblocage par le parent (Code PIN)` (`ADR-010`) et le déverrouillage de `PARENT_LOCKED` (`ADR-019`) tout en respectant strictement l'invariant sécurité OWASP / ANSSI (`GEMINI.md`) : **aucun PIN en dur dans le code**, hashage mémoire-dur local, anti-bruteforce 3 échecs → lock 60 s + alerte parent.
+- **Options étudiées :**
+  1. Stocker un PIN par défaut en clair dans le code Python : **rejeté** (viole `GEMINI.md` et OWASP).
+  2. Ajouter la dépendance externe `argon2-cffi` / `bcrypt`.
+  3. Utiliser **`hashlib.scrypt`** natif de la bibliothèque standard Python 3.13 (algorithme mémoire-dur recommandé par l'OWASP Password Storage Cheat Sheet : `N=32768`, `r=8`, `p=1`, sel CSPRNG 16 octets, comparaison temps constant `hmac.compare_digest`) + stockage local du **hash uniquement** dans `agent/.env` (`chmod 600`, ignoré par Git) avec modèle `agent/.env.example` et assistant CLI `--set-pin`.
+- **Décision retenue :** Option 3 implémentée dans [`agent/shield/pin_auth.py`](../agent/shield/pin_auth.py), [`agent/ui/pin_pad.py`](../agent/ui/pin_pad.py), [`agent/ui/calming_modal.py`](../agent/ui/calming_modal.py) et [`agent/main.py`](../agent/main.py) :
+  - **Pavé numérique PySide6 intégré (`PinKeypadWidget`) :** clavier tactile `0–9` + saisie clavier physique, points masqués (`● / ○`), double mode (`bypass` 15 min depuis `ALERT_PAUSED` et `unlock` depuis `PARENT_LOCKED`).
+  - **Pause 15 min ciblée par processus (`_bypassed_processes`) + masquage d'occlusion Z-order :** sur PIN valide, la pause de 15 minutes (`--bypass-minutes` configurable) s'applique **uniquement au(x) processus (`pid`) sur le(s)quel(s) l'alerte a été détectée** (`0 ms` ONNX dessus) tandis que **toutes les autres applications ouvertes restent activement protégées** en temps réel (repli global uniquement en mode `--fullscreen-scan` sans PID). De plus, `crop_window_from_monitors()` masque en gris neutre (`OCCLUSION_MASK_RGB`) les zones recouvertes par des fenêtres situées au premier plan afin qu'une fenêtre en pause (ex. *Aperçu*) posée devant *Google Chrome* ne puisse jamais déclencher un faux positif sur la fenêtre derrière elle. Affiche la pastille cliquable `ParentBypassBadge` (`🛡️ Pause (Aperçu) : MM:SS` ou `🛡️ Pause (2 apps) : MM:SS` + bouton **`Réactiver`** pour reprise anticipée immédiate).
+  - **Anti-bruteforce :** après **3 tentatives erronées**, verrouillage de la saisie pendant **60 s** (compte à rebours live) + enregistrement anonymisé `pin_bruteforce_attempt` (prêt pour e-mail parent `US 3.2`).
+- **Justification & mesures :** Résistance élevée aux attaques GPU/ASIC (~32 Mo RAM, ~40 ms/essai), zéro dépendance pip supplémentaire, zéro secret dans le dépôt Git, et couverture complète par tests unitaires + UI Qt offscreen.
+- **Conséquences & compromis :** L'envoi effectif de l'e-mail sur `pin_bruteforce_attempt` et la synchronisation du hash maître depuis le compte parent seront branchés lors du Sprint 2 Backend (`EPIC 3`).
+
 
 
 

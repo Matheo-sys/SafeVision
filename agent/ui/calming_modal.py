@@ -43,7 +43,9 @@ from shield.overlay import (
     apply_capture_exclusion,
     format_category_label_fr,
 )
+from shield.pin_auth import ParentPinManager
 
+from .pin_pad import ParentBypassBadge, PinKeypadWidget
 from .theme import SHIELD_MASCOT_SVG, build_modal_qss, ui_font_family
 
 BREATHING_TOTAL_SECONDS: int = 60
@@ -62,6 +64,7 @@ class AlertModalPayload:
     monitor_blurs: tuple[MonitorBlurPayload, ...]
     grace_block_reason: str = ""  # "", "repeat_app", "global_cap", or "parent_locked"
     escalation_level: str = "none"  # "none", "warning", or "parent_locked"
+    bypass_minutes: int = 15
 
 
 def _blocking_window_flags() -> Qt.WindowType:
@@ -243,17 +246,27 @@ class FullscreenBlurBackdrop(QWidget):
 
 
 class CalmingModal(QWidget):
-    """Full-screen frosted modal centering the Stitch calming card (zero shadow artifact)."""
+    """Full-screen frosted modal centering the Stitch calming card & Parent PIN keypad."""
 
     quit_clicked = Signal()
     grace_clicked = Signal()
     parent_pin_clicked = Signal()
+    pin_verified = Signal(str)  # "bypass" or "unlock"
+    pin_bruteforce_detected = Signal()
 
-    def __init__(self, has_external_pin_handler: bool = False) -> None:
+    def __init__(
+        self,
+        pin_manager: ParentPinManager | None = None,
+        has_external_pin_handler: bool = False,
+    ) -> None:
         super().__init__()
         self._allow_close = False
         self._has_external_pin_handler = has_external_pin_handler
+        self._pin_manager = pin_manager or ParentPinManager()
         self._configured = False
+        self._current_escalation = "none"
+        self._current_bypass_minutes = 15
+        self._current_app_name = ""
         self._backdrop_qimg: QImage | None = None
         self._backdrop_raw: bytes = b""
 
@@ -273,9 +286,14 @@ class CalmingModal(QWidget):
         card_layout.setContentsMargins(36, 26, 36, 24)
         self._stack = QStackedWidget(self._card)
         self._main_page = self._build_main_page()
-        self._pin_placeholder_page = self._build_pin_placeholder_page()
+        self.pin_keypad = PinKeypadWidget(self._pin_manager)
+        self.pin_keypad.back_requested.connect(self.show_main_view)
+        self.pin_keypad.pin_verified.connect(self.pin_verified.emit)
+        self.pin_keypad.bruteforce_detected.connect(self.pin_bruteforce_detected.emit)
+        self.back_from_pin_button = self.pin_keypad.back_button
+
         self._stack.addWidget(self._main_page)
-        self._stack.addWidget(self._pin_placeholder_page)
+        self._stack.addWidget(self.pin_keypad)
         card_layout.addWidget(self._stack)
 
         # Dead-center alignment on the full screen without manual coordinate math.
@@ -394,42 +412,6 @@ class CalmingModal(QWidget):
         layout.addWidget(watermark)
         return page
 
-    def _build_pin_placeholder_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(8, 18, 8, 12)
-        layout.setSpacing(14)
-        layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-
-        icon = QLabel("🔒")
-        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon.setStyleSheet("font-size: 38px;")
-        layout.addWidget(icon)
-
-        title = QLabel("Espace Parent — Déblocage 15 min (Code PIN)")
-        title.setObjectName("modalTitle")
-        title.setStyleSheet("font-size: 20px;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
-
-        body = QLabel(
-            "Le pavé numérique sécurisé (Code PIN parent, pause 15 minutes et "
-            "protection anti-essais) sera activé dans la prochaine étape (US 2.2).\n\n"
-            "En attendant, tu peux quitter l'application ou utiliser le délai de 5 secondes."
-        )
-        body.setObjectName("modalSubtitle")
-        body.setWordWrap(True)
-        body.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(body)
-
-        self.back_from_pin_button = QPushButton("← Retour aux choix")
-        self.back_from_pin_button.setObjectName("backBtn")
-        self.back_from_pin_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.back_from_pin_button.setMinimumHeight(46)
-        self.back_from_pin_button.clicked.connect(self.show_main_view)
-        layout.addWidget(self.back_from_pin_button, alignment=Qt.AlignmentFlag.AlignHCenter)
-        return page
-
     @Slot(int, int)
     def _on_breathing_progress(self, elapsed: int, total: int) -> None:
         rem = max(0, total - elapsed)
@@ -442,7 +424,13 @@ class CalmingModal(QWidget):
     def _on_parent_pin_clicked(self) -> None:
         self.parent_pin_clicked.emit()
         if not self._has_external_pin_handler:
-            self._stack.setCurrentWidget(self._pin_placeholder_page)
+            mode = "unlock" if self._current_escalation == "parent_locked" else "bypass"
+            self.pin_keypad.prepare(
+                mode=mode,
+                bypass_minutes=self._current_bypass_minutes,
+                app_name=self._current_app_name,
+            )
+            self._stack.setCurrentWidget(self.pin_keypad)
 
     def show_main_view(self) -> None:
         self._stack.setCurrentWidget(self._main_page)
@@ -462,6 +450,9 @@ class CalmingModal(QWidget):
 
     def configure_for_incident(self, payload: AlertModalPayload) -> None:
         self._stack.setCurrentWidget(self._main_page)
+        self._current_escalation = payload.escalation_level
+        self._current_bypass_minutes = max(1, int(payload.bypass_minutes))
+        self._current_app_name = payload.app_name
         cat = format_category_label_fr(payload.category)
         suffix = f" ({payload.app_name})" if payload.app_name else ""
         self._category_pill.setText(f"Bouclier actif • {cat}{suffix}")
@@ -548,12 +539,14 @@ class CalmingModal(QWidget):
 
     def hide_modal(self) -> None:
         self._breathing_sphere.stop_session()
+        self.pin_keypad.stop_timers()
         if self.isVisible():
             self.hide()
 
     def allow_and_close(self) -> None:
         self._allow_close = True
         self._breathing_sphere.stop_session()
+        self.pin_keypad.stop_timers()
         self.hide()
         self.close()
 
@@ -569,6 +562,11 @@ class CalmingModal(QWidget):
         )
         if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F4) or (
             mods and event.key() in (Qt.Key.Key_W, Qt.Key.Key_Q)
+        ):
+            event.accept()
+            return
+        if self._stack.currentWidget() is self.pin_keypad and self.pin_keypad.handle_key(
+            event.key(), event.text()
         ):
             event.accept()
             return
@@ -619,21 +617,35 @@ class GraceCountdownBadge(QWidget):
 
 
 class CalmingInterruptionUI(QObject):
-    """Main-thread Qt coordinator connecting worker signals to modal, backdrops & 5s badge."""
+    """Main-thread Qt coordinator for modal, backdrops, 5s badge & 15-min bypass badge."""
 
     quit_requested = Signal()
     grace_requested = Signal()
     parent_pin_requested = Signal()
+    pin_verified = Signal(str)
+    pin_bruteforce_detected = Signal()
+    bypass_reactivate_requested = Signal()
 
-    def __init__(self, has_external_pin_handler: bool = False) -> None:
+    def __init__(
+        self,
+        pin_manager: ParentPinManager | None = None,
+        has_external_pin_handler: bool = False,
+    ) -> None:
         super().__init__()
         self._backdrops: list[FullscreenBlurBackdrop] = []
-        self.modal = CalmingModal(has_external_pin_handler=has_external_pin_handler)
+        self.modal = CalmingModal(
+            pin_manager=pin_manager,
+            has_external_pin_handler=has_external_pin_handler,
+        )
         self.grace_badge = GraceCountdownBadge()
+        self.bypass_badge = ParentBypassBadge()
 
         self.modal.quit_clicked.connect(self.quit_requested.emit)
         self.modal.grace_clicked.connect(self.grace_requested.emit)
         self.modal.parent_pin_clicked.connect(self.parent_pin_requested.emit)
+        self.modal.pin_verified.connect(self.pin_verified.emit)
+        self.modal.pin_bruteforce_detected.connect(self.pin_bruteforce_detected.emit)
+        self.bypass_badge.reactivate_requested.connect(self.bypass_reactivate_requested.emit)
 
     def _clear_backdrops(self) -> None:
         for backdrop in self._backdrops:
@@ -645,6 +657,7 @@ class CalmingInterruptionUI(QObject):
     def show_alert(self, payload: AlertModalPayload) -> None:
         """Cover primary display with modal+blur and secondary displays with blur backdrops."""
         self.grace_badge.hide()
+        self.bypass_badge.hide()
         self._clear_backdrops()
 
         primary_blur = payload.monitor_blurs[0] if payload.monitor_blurs else None
@@ -660,6 +673,7 @@ class CalmingInterruptionUI(QObject):
     @Slot(int)
     def show_grace_countdown(self, seconds: int) -> None:
         self.modal.hide_modal()
+        self.bypass_badge.hide()
         self._clear_backdrops()
         self.grace_badge.show_seconds(seconds)
 
@@ -668,14 +682,34 @@ class CalmingInterruptionUI(QObject):
         if self.grace_badge.isVisible():
             self.grace_badge.show_seconds(seconds)
 
+    @Slot(int, str)
+    def show_bypass_badge(self, seconds_remaining: int, scope_label: str = "") -> None:
+        self.modal.hide_modal()
+        self.grace_badge.hide()
+        self._clear_backdrops()
+        self.bypass_badge.show_remaining(seconds_remaining, scope_label=scope_label)
+
+    @Slot(int, str)
+    def update_bypass_badge(self, seconds_remaining: int, scope_label: str = "") -> None:
+        if self.bypass_badge.isVisible():
+            self.bypass_badge.show_remaining(seconds_remaining, scope_label=scope_label)
+
+    @Slot()
+    def hide_bypass_badge(self) -> None:
+        if self.bypass_badge.isVisible():
+            self.bypass_badge.hide()
+
     @Slot()
     def hide_all(self) -> None:
         self.modal.hide_modal()
         self.grace_badge.hide()
+        self.bypass_badge.hide()
         self._clear_backdrops()
 
     def shutdown(self) -> None:
         self.grace_badge.hide()
         self.grace_badge.close()
+        self.bypass_badge.hide()
+        self.bypass_badge.close()
         self.modal.allow_and_close()
         self._clear_backdrops()

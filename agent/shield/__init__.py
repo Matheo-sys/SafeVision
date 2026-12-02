@@ -20,6 +20,21 @@ from .overlay import (
     build_window_blur_payload,
     format_category_label_fr,
 )
+from .pin_auth import (
+    ENV_PIN_HASH_KEY,
+    MAX_PIN_ATTEMPTS,
+    MAX_PIN_LENGTH,
+    MIN_PIN_LENGTH,
+    PIN_LOCKOUT_SECONDS,
+    ParentPinManager,
+    PinCheckResult,
+    default_env_path,
+    hash_pin,
+    load_pin_hash_from_env,
+    save_pin_hash_to_env,
+    validate_pin_format,
+    verify_pin,
+)
 from .power_monitor import (
     DEFAULT_ECO_IDLE_INTERVAL_SECONDS,
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -62,10 +77,17 @@ from .window_tracker import (
     has_frame_changed,
     list_visible_windows,
 )
+from .worker import (
+    AlertHysteresis,
+    ShieldWorker,
+    ShieldWorkerConfig,
+    WindowShieldState,
+)
 
 __all__ = [
     "ActiveWindow",
     "AlertAction",
+    "AlertHysteresis",
     "AlertIncident",
     "AudioBackend",
     "BROWSER_PROCESS_NAMES",
@@ -89,8 +111,11 @@ __all__ = [
     "PowerState",
     "SessionMetrics",
     "ShieldState",
+    "ShieldWorker",
+    "ShieldWorkerConfig",
     "SystemAudioController",
     "WindowBlurPayload",
+    "WindowShieldState",
     "apply_capture_exclusion",
     "build_blurred_region_patch",
     "build_fullscreen_blur_payloads",

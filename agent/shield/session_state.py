@@ -151,6 +151,7 @@ class InterruptionController:
         self._grace_timestamps: list[float] = []
         self._recent_alert_timestamps: list[float] = []
         self._app_alert_timestamps: dict[str, list[float]] = {}
+        self._bypassed_processes: dict[int, tuple[str, float]] = {}  # pid -> (app_name, deadline)
         self._grace_deadline: float = 0.0
         self._bypass_deadline: float = 0.0
         self.metrics: SessionMetrics = SessionMetrics()
@@ -167,6 +168,8 @@ class InterruptionController:
         self._recent_alert_timestamps = [
             ts for ts in self._recent_alert_timestamps if now - ts < self.burst_window_seconds
         ]
+        for pid in [p for p, (_name, dl) in self._bypassed_processes.items() if now >= dl]:
+            del self._bypassed_processes[pid]
         for key in list(self._app_alert_timestamps):
             recent = [
                 ts for ts in self._app_alert_timestamps[key]
@@ -237,9 +240,21 @@ class InterruptionController:
 
     @property
     def bypass_seconds_remaining(self) -> float:
-        return max(0.0, self._bypass_deadline - self._clock()) if self.state == ShieldState.PARENT_BYPASS_15M else 0.0
+        self._prune_windows()
+        now = self._clock()
+        global_rem = (
+            max(0.0, self._bypass_deadline - now)
+            if self.state == ShieldState.PARENT_BYPASS_15M
+            else 0.0
+        )
+        proc_rem = max(
+            (max(0.0, dl - now) for _name, dl in self._bypassed_processes.values()),
+            default=0.0,
+        )
+        return max(global_rem, proc_rem)
 
     def is_bypass_active(self) -> bool:
+        """True when a global (fullscreen fallback) bypass is currently active."""
         if self.state != ShieldState.PARENT_BYPASS_15M:
             return False
         if self._clock() >= self._bypass_deadline:
@@ -248,8 +263,33 @@ class InterruptionController:
             return False
         return True
 
+    def is_process_bypassed(self, pid: int) -> bool:
+        """True when ``pid`` is covered by an active parent pause (scoped or global)."""
+        if self.is_bypass_active():
+            return True
+        if pid <= 0:
+            return False
+        self._prune_windows()
+        return pid in self._bypassed_processes
+
+    def has_active_process_bypasses(self) -> bool:
+        self._prune_windows()
+        return bool(self._bypassed_processes)
+
+    def active_bypassed_apps(self) -> list[str]:
+        self._prune_windows()
+        return [name or f"pid:{pid}" for pid, (name, _dl) in self._bypassed_processes.items()]
+
+    def bypass_scope_label(self) -> str:
+        apps = self.active_bypassed_apps()
+        if not apps:
+            return ""
+        if len(apps) == 1:
+            return apps[0]
+        return f"{len(apps)} apps"
+
     def on_confirmed_alert(self, incident: AlertIncident) -> bool:
-        if self.is_bypass_active() or self.state in (
+        if self.is_process_bypassed(incident.pid) or self.state in (
             ShieldState.ALERT_PAUSED,
             ShieldState.PARENT_LOCKED,
         ):
@@ -326,10 +366,22 @@ class InterruptionController:
         self.state = ShieldState.MONITORING
         return incident
 
-    def start_parent_bypass(self, duration_seconds: float = DEFAULT_PARENT_BYPASS_SECONDS) -> None:
+    def start_parent_bypass(
+        self,
+        duration_seconds: float = DEFAULT_PARENT_BYPASS_SECONDS,
+        *,
+        pid: int | None = None,
+        app_name: str | None = None,
+    ) -> None:
+        """Pause protection for 15 min scoped to the offending PID(s) (or global if no PID)."""
         if duration_seconds <= 0:
             raise ValueError(f"duration_seconds must be > 0, got {duration_seconds}")
-        category = self.active_incident.category if self.active_incident else "safe"
+        incident = self.active_incident
+        target_pid = incident.pid if (pid is None and incident is not None) else (pid or 0)
+        target_app = (
+            incident.app_name if (app_name is None and incident is not None) else (app_name or "")
+        )
+        category = incident.category if incident else "safe"
         self.metrics.parent_bypass_count += 1
         self.metrics.record_action(category, "pin_bypass_15m")
         self.active_incident = None
@@ -338,10 +390,22 @@ class InterruptionController:
         self._grace_timestamps.clear()
         self._app_alert_timestamps.clear()
         self._grace_deadline = 0.0
-        self._bypass_deadline = self._clock() + duration_seconds
-        self.state = ShieldState.PARENT_BYPASS_15M
 
-    def cancel_parent_bypass(self) -> None:
+        deadline = self._clock() + duration_seconds
+        if target_pid > 0:
+            # Scoped bypass: only the offending process(es) are paused; all other apps stay guarded!
+            self._bypassed_processes[target_pid] = (target_app, deadline)
+            self.state = ShieldState.MONITORING
+        else:
+            # Global fallback when no specific window PID is available (e.g. fullscreen-scan).
+            self._bypass_deadline = deadline
+            self.state = ShieldState.PARENT_BYPASS_15M
+
+    def cancel_parent_bypass(self, pid: int | None = None) -> None:
+        if pid is not None:
+            self._bypassed_processes.pop(pid, None)
+            return
+        self._bypassed_processes.clear()
         if self.state == ShieldState.PARENT_BYPASS_15M:
             self._bypass_deadline = 0.0
             self.state = ShieldState.MONITORING

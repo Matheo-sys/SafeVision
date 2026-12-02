@@ -1,4 +1,4 @@
-"""SafeVision PySide6 child-friendly UI components (EPIC 2 — US 2.1+)."""
+"""SafeVision PySide6 child-friendly UI components (EPIC 2 — US 2.1 & US 2.2)."""
 
 from .calming_modal import (
     AlertModalPayload,
@@ -7,6 +7,7 @@ from .calming_modal import (
     FullscreenBlurBackdrop,
     GraceCountdownBadge,
 )
+from .pin_pad import ParentBypassBadge, PinKeypadWidget
 
 __all__ = [
     "AlertModalPayload",
@@ -14,4 +15,6 @@ __all__ = [
     "CalmingModal",
     "FullscreenBlurBackdrop",
     "GraceCountdownBadge",
+    "ParentBypassBadge",
+    "PinKeypadWidget",
 ]

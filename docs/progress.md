@@ -3,15 +3,15 @@
 > **Règle de mise à jour (pour Antigravity) :** À la fin de chaque tâche validée, mets à jour la section *En cours*, ajoute une ligne datée dans *Fait récemment* (garde les 15 dernières entrées max), résume toute nouvelle décision ci-dessous **et documente-la en détail (`ADR-XXX`) dans [`docs/decisions.md`](./decisions.md)**, puis précise la *Prochaine étape*.
 
 * **Sprint actif :** Sprint 2 — Médiation Pédagogique & Dashboard (`EPIC 2`)
-* **Dernière mise à jour :** 01/12/2026
+* **Dernière mise à jour :** 02/12/2026
 
 ---
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** **`US 2.1` — Modale d'apaisement (Sas de rupture)** implémentée sur la branche `feat/us-2.1-calming-modal` (**51/51 tests verts**), fidèle à la maquette Stitch `0012bd8e` + `ADR-010` / `ADR-018` / `ADR-019` (anti-spam hybride + pré-alerte enfant + verrouillage `PARENT_LOCKED` par Code PIN). En attente de validation finale avant commit/merge.
-* **User Story cible (Trello) :** `US 2.1 - Modale d'apaisement (Sas de rupture)` *(passée dans **En cours** sur `SAFEVISION`)*.
-* **Statut :** Prêt pour test terrain (`python main.py --model siglip2 --blur --debug`) sur `feat/us-2.1-calming-modal`. Prochaine carte prête à être branchée : `US 2.2 - Déblocage par le parent (Code PIN)`.
+* **Tâche active :** **`US 2.1` & `US 2.2` terminées à 100 % et mergées sur `main`** (**58/58 tests verts**). Préparation de **`US 2.3` — Quiz d'ouverture de session** (avec chronomètre de quota de session global).
+* **User Story cible (Trello) :** Prochaine carte : `US 2.3 - Quiz d'ouverture de session` *(`US 2.1` et `US 2.2` passées dans **Fait** sur `SAFEVISION`)*.
+* **Statut :** Branche `main` propre et poussée sur `origin/main` (58/58 tests verts). Prêt à démarrer `US 2.3`.
 
 ---
 
@@ -24,8 +24,8 @@
 * [x] `US 1.4` Mode Éco-veille (suspension IA & capture à 0 % CPU si écran éteint/verrouillé + éco-inactivité anti-contournement vidéo — `ADR-015`) *(Trello : **Fait**)*
 
 ### Sprint 2 — Médiation & Dashboard (`EPIC 2` & `EPIC 3`)
-* [ ] `US 2.1` Modale d'apaisement (Sas de rupture) sur fond flouté : choix **Quitter** / **5 s pour quitter** (max 2 essais) / **Code Parent** + compteur d'alertes de session (`ADR-010`)
-* [ ] `US 2.2` Déblocage par le parent (Code PIN) : pause **15 min**, réactivation anticipée, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent (`ADR-010`)
+* [x] `US 2.1` Modale d'apaisement (Sas de rupture) sur fond flouté : choix **Quitter** / **5 s pour quitter** (anti-spam hybride + escalade `PARENT_LOCKED`) / **Code Parent** + compteur d'alertes de session (`ADR-010`, `ADR-018`, `ADR-019`) *(Trello : **Fait**)*
+* [x] `US 2.2` Déblocage par le parent (Code PIN `scrypt`) : pause **15 min ciblée par processus**, masquage d'occlusion Z-order, réactivation anticipée, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent (`ADR-010`, `ADR-020`) *(Trello : **Fait**)*
 * [ ] `US 2.3` Quiz d'ouverture de session
 * [ ] `US 2.4` Sas de fermeture (Quiz de sortie + récap bienveillant enfant & étoiles)
 * [ ] `US 3.1` Création de profils Enfants + sensibilité IA par âge
@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique — 15 dernières entrées)
 
+* **02/12/2026** — `agent/shield/pin_auth.py`, `agent/ui/pin_pad.py`, `agent/ui/calming_modal.py`, `agent/main.py`, `agent/.env.example`, `agent/tests/test_pin_auth.py`, `docs/decisions.md` : Merge `US 2.1` dans `main` (Trello **Fait**), puis implémentation de l'**`US 2.2` — Déblocage par le parent (Code PIN)** sur `feat/us-2.2-parent-pin` (`scrypt` mémoire-dur OWASP dans `agent/.env`, assistant CLI `--set-pin`, pavé numérique PySide6 + saisie clavier, pause **15 min `0 % CPU`** + pastille cliquable `Réactiver`, anti-bruteforce **3 échecs → lock 60 s** + `pin_bruteforce_attempt`, déverrouillage `PARENT_LOCKED`, `ADR-020`).
 * **01/12/2026** — `agent/ui/calming_modal.py`, `agent/shield/{session_state,audio,app_controller,overlay}.py`, `agent/main.py`, `agent/tests/test_interruption.py`, `docs/decisions.md` : Implémentation de l'**`US 2.1` — Modale d'apaisement (Sas de rupture)** sur `feat/us-2.1-calming-modal` alignée sur le design Stitch `0012bd8e` (floutage plein écran tous moniteurs, coupure/restauration son système, pause IA `0 % CPU`, sphère de respiration 60 s intégrée, 2 boutons centraux **Quitter / Fermer l'onglet** + **5 s pour quitter** max 2 essais, hook **Code Parent** prêt pour `US 2.2`, compteur d'alertes anonymisé de session, **50/50 tests verts**, `ADR-018`).
 * **01/12/2026** — `docs/epic1_core_shield.md`, `docs/progress.md`, `main`, `Trello SAFEVISION` : Clôture complète de l'**EPIC 1** — merge de `US 1.3` + `US 1.4` + bouclier multi-fenêtres dans `main` + push `origin`, passage de `US 1.3` et `US 1.4` dans **Fait** sur Trello, et rédaction du guide récapitulatif complet vulgarisé + technique de l'EPIC 1 (`docs/epic1_core_shield.md`).
 * **01/12/2026** — `agent/core/classifier.py`, `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Correction des faux positifs YouTube/Twitch webcam (`adult_suggestive` `0.858 → 0.001`, 8/8 captures réelles validées, `ADR-016`) + passage au **bouclier multi-fenêtres par capture unique/écran** (crop RAM Retina-safe, diff par fenêtre 0 ms si fixe, plafond 2 IA/tick round-robin, overlays indépendants avec découpage Z-order `QRegion`, 34/34 tests verts, `ADR-017`).
@@ -91,5 +92,5 @@
 
 ## 6. Prochaine étape (Prochain prompt Antigravity)
 
-1. Démarrer l'**EPIC 2** sur une nouvelle branche `feat/us-2.1-calming-modal` : implémenter la **Modale d'apaisement (Sas de rupture)** sur fond flouté plein écran (mute audio + pause IA 0 % CPU + choix **Quitter l'application** / **5 s pour quitter** max 2 essais / **Code PIN Parent** + compteur d'alertes de session selon `ADR-010`).
-2. Enchaîner sur **`US 2.2` — Déblocage par Code PIN parent** (pause 15 min, anti-bruteforce 3 échecs → lock 60 s + alerte e-mail parent).
+1. Démarrer **`US 2.3` — Quiz d'ouverture de session** sur `feat/us-2.3-opening-quiz` : écran d'accueil ludique par âge + activation du chronomètre de quota quotidien (`SessionTimer`, en pause automatique pendant la veille OS `US 1.4`).
+2. Enchaîner sur **`US 2.4` — Sas de fermeture (Quiz de sortie)** branché sur ce `SessionTimer` (`T-5 min`, quiz de sortie à `T-0` + récapitulatif enfant positif & étoiles).
