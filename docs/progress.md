@@ -2,16 +2,16 @@
 
 > **Règle de mise à jour (pour Antigravity) :** À la fin de chaque tâche validée, mets à jour la section *En cours*, ajoute une ligne datée dans *Fait récemment* (garde les 15 dernières entrées max), résume toute nouvelle décision ci-dessous **et documente-la en détail (`ADR-XXX`) dans [`docs/decisions.md`](./decisions.md)**, puis précise la *Prochaine étape*.
 
-* **Sprint actif :** Sprint 1 — Core Shield (Mois 1 : Agent Desktop & IA Locale)
+* **Sprint actif :** Sprint 2 — Médiation Pédagogique & Dashboard (`EPIC 2`)
 * **Dernière mise à jour :** 01/12/2026
 
 ---
 
 ## 1. En cours (Focus actuel)
 
-* **Tâche active :** **EPIC 1 (`Core Shield`) terminée à 100 % et mergée sur `main`** (`US 1.1` à `US 1.4` + guide complet [`docs/epic1_core_shield.md`](./epic1_core_shield.md)). Préparation du démarrage de l'**EPIC 2 (`US 2.1` — Modale d'apaisement / Sas de rupture)**.
-* **User Story cible (Trello) :** Prochaine carte : `US 2.1 - Modale d'apaisement (Sas de rupture)` *(toutes les cartes `US 1.1`–`1.4` passées dans **Fait** sur `SAFEVISION`)*.
-* **Statut :** `US 1.1`, `US 1.2`, `US 1.3` et `US 1.4` mergées sur `main` et poussées sur `origin/main` (34/34 tests verts). Guide récapitulatif vulgarisé + technique de l'EPIC 1 livré dans [`docs/epic1_core_shield.md`](./epic1_core_shield.md).
+* **Tâche active :** **`US 2.1` — Modale d'apaisement (Sas de rupture)** implémentée sur la branche `feat/us-2.1-calming-modal` (**51/51 tests verts**), fidèle à la maquette Stitch `0012bd8e` + `ADR-010` / `ADR-018` / `ADR-019` (anti-spam hybride + pré-alerte enfant + verrouillage `PARENT_LOCKED` par Code PIN). En attente de validation finale avant commit/merge.
+* **User Story cible (Trello) :** `US 2.1 - Modale d'apaisement (Sas de rupture)` *(passée dans **En cours** sur `SAFEVISION`)*.
+* **Statut :** Prêt pour test terrain (`python main.py --model siglip2 --blur --debug`) sur `feat/us-2.1-calming-modal`. Prochaine carte prête à être branchée : `US 2.2 - Déblocage par le parent (Code PIN)`.
 
 ---
 
@@ -44,6 +44,7 @@
 
 ## 3. Fait récemment (Trace chronologique — 15 dernières entrées)
 
+* **01/12/2026** — `agent/ui/calming_modal.py`, `agent/shield/{session_state,audio,app_controller,overlay}.py`, `agent/main.py`, `agent/tests/test_interruption.py`, `docs/decisions.md` : Implémentation de l'**`US 2.1` — Modale d'apaisement (Sas de rupture)** sur `feat/us-2.1-calming-modal` alignée sur le design Stitch `0012bd8e` (floutage plein écran tous moniteurs, coupure/restauration son système, pause IA `0 % CPU`, sphère de respiration 60 s intégrée, 2 boutons centraux **Quitter / Fermer l'onglet** + **5 s pour quitter** max 2 essais, hook **Code Parent** prêt pour `US 2.2`, compteur d'alertes anonymisé de session, **50/50 tests verts**, `ADR-018`).
 * **01/12/2026** — `docs/epic1_core_shield.md`, `docs/progress.md`, `main`, `Trello SAFEVISION` : Clôture complète de l'**EPIC 1** — merge de `US 1.3` + `US 1.4` + bouclier multi-fenêtres dans `main` + push `origin`, passage de `US 1.3` et `US 1.4` dans **Fait** sur Trello, et rédaction du guide récapitulatif complet vulgarisé + technique de l'EPIC 1 (`docs/epic1_core_shield.md`).
 * **01/12/2026** — `agent/core/classifier.py`, `agent/shield/window_tracker.py`, `agent/shield/overlay.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Correction des faux positifs YouTube/Twitch webcam (`adult_suggestive` `0.858 → 0.001`, 8/8 captures réelles validées, `ADR-016`) + passage au **bouclier multi-fenêtres par capture unique/écran** (crop RAM Retina-safe, diff par fenêtre 0 ms si fixe, plafond 2 IA/tick round-robin, overlays indépendants avec découpage Z-order `QRegion`, 34/34 tests verts, `ADR-017`).
 * **01/12/2026** — `agent/shield/power_monitor.py`, `agent/shield/__init__.py`, `agent/main.py`, `agent/tests/test_analyzer.py`, `docs/decisions.md` : Merge `US 1.3` dans `main`, puis implémentation de l'**`US 1.4 - Mode Éco-veille`** sur `feat/us-1.4-eco-sleep` (détection native veille écran/verrouillage/session/inactivité macOS/Windows/Linux, suspension `0 % CPU` sans capture ni ONNX, éco-inactivité `0,5 FPS` sur écran fixe sans contourner la lecture vidéo, flag `--idle-timeout`, 32/32 tests verts, `ADR-015`).

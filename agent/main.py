@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import signal
 import sys
@@ -20,11 +21,14 @@ from core.classifier import AgeProfile
 from core.registry import create_analyzer, list_models
 from numpy.typing import NDArray
 from PIL import Image
+from shield.app_controller import close_offending_app
+from shield.audio import SystemAudioController
 from shield.overlay import (
     BlurPatch,
     LocalizedBlurOverlay,
     WindowBlurPayload,
     build_blurred_region_patch,
+    build_fullscreen_blur_payloads,
     build_window_blur_payload,
 )
 from shield.power_monitor import (
@@ -35,12 +39,23 @@ from shield.power_monitor import (
     PowerState,
     get_power_state,
 )
+from shield.session_state import (
+    DEFAULT_BURST_LOCK_THRESHOLD,
+    DEFAULT_GRACE_DURATION_SECONDS,
+    DEFAULT_GRACE_WINDOW_SECONDS,
+    AlertAction,
+    AlertIncident,
+    InterruptionController,
+    SessionMetrics,
+    ShieldState,
+)
 from shield.window_tracker import (
     DEFAULT_DIFF_THRESHOLD,
     ActiveWindow,
     capture_monitors_bgra,
     compute_occluding_rects,
     crop_window_from_monitors,
+    get_active_window,
     has_frame_changed,
     list_visible_windows,
 )
@@ -250,6 +265,22 @@ def run_shield(
     return results
 
 
+def _format_session_summary(metrics: SessionMetrics) -> str:
+    """Format strictly anonymized end-of-session metrics (zero visual data)."""
+    summary = metrics.to_summary_dict()
+    base = (
+        f"[SESSION] Alertes={summary['alert_count']} | "
+        f"Quitter={summary['quit_app_count']} | "
+        f"Sorties autonomes (5s)={summary['grace_exits_count']} | "
+        f"Fermetures auto (T+5s)={summary['grace_killed_count']} | "
+        f"Alertes parent (rafale)={summary['parent_burst_alerts_sent']} | "
+        f"Déblocages PIN={summary['parent_bypass_count']}"
+    )
+    if summary["needs_parent_dialogue"]:
+        base += " | Conseil médiation : > 30 alertes sur la session (dialogue parent conseillé)"
+    return base
+
+
 def run_shield_with_blur(
     model_name: str = "siglip2",
     profile: AgeProfile | str = AgeProfile.CHILD_7_10,
@@ -261,13 +292,19 @@ def run_shield_with_blur(
     diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
     max_inferences_per_tick: int = DEFAULT_MAX_INFERENCES_PER_TICK,
+    calming_modal: bool = True,
+    grace_seconds: float = DEFAULT_GRACE_DURATION_SECONDS,
+    grace_window_seconds: float = DEFAULT_GRACE_WINDOW_SECONDS,
+    burst_lock_threshold: int = DEFAULT_BURST_LOCK_THRESHOLD,
 ) -> None:
-    """Run the 2-4 FPS analyzer in a worker thread with multi-window PySide6 blur & eco-sleep.
+    """Run the 2-4 FPS analyzer in a worker thread with blur overlay, US 2.1 modal & eco-sleep.
 
     By default, grabs each physical monitor ONCE per tick, slices every visible
     non-occluded window in RAM, skips static windows at 0 ms ONNX cost, and caps
-    ONNX inference to ``max_inferences_per_tick`` (round-robin) so side-by-side
-    windows (e.g. game + YouTube) are both protected without CPU spikes.
+    ONNX inference to ``max_inferences_per_tick`` (round-robin). On confirmed alert
+    (unless ``calming_modal=False`` or ``box_only=True``), triggers ADR-010 calm
+    interruption: full-screen blur across all monitors, temporary system audio mute,
+    0 % CPU AI pause, and the Stitch-aligned calming modal (Quitter / 5 s / Code Parent).
     """
     if not 2 <= fps <= 4:
         raise ValueError(f"fps must stay within eco-design bounds [2, 4], got {fps}")
@@ -275,18 +312,34 @@ def run_shield_with_blur(
         raise ValueError(
             f"max_inferences_per_tick must be >= 1, got {max_inferences_per_tick}"
         )
+    if grace_seconds <= 0:
+        raise ValueError(f"grace_seconds must be > 0, got {grace_seconds}")
 
     from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
     from PySide6.QtWidgets import QApplication
+    from ui.calming_modal import AlertModalPayload, CalmingInterruptionUI
 
     use_multi_window = not (fullscreen_scan or zones)
+    use_calming_modal = calming_modal and not box_only
 
     app = QApplication.instance() or QApplication(sys.argv)
     overlay = LocalizedBlurOverlay(show_labels=True, box_only=box_only)
+    interruption_ui = CalmingInterruptionUI() if use_calming_modal else None
+
     if use_multi_window:
-        mode_label = "cadre multi-fenêtres" if box_only else "floutage multi-fenêtres"
+        if box_only:
+            mode_label = "cadre multi-fenêtres"
+        elif use_calming_modal:
+            mode_label = "bouclier multi-fenêtres + modale d'apaisement"
+        else:
+            mode_label = "floutage multi-fenêtres passif"
     else:
-        mode_label = "cadre plein écran" if box_only else "floutage plein écran"
+        if box_only:
+            mode_label = "cadre plein écran"
+        elif use_calming_modal:
+            mode_label = "floutage plein écran + modale d'apaisement"
+        else:
+            mode_label = "floutage plein écran passif"
 
     print(f"Initialisation de SafeVision Core Shield (modèle={model_name}, {mode_label})...")
     analyzer = create_analyzer(
@@ -315,18 +368,48 @@ def run_shield_with_blur(
         window_blurs_ready = Signal(object)
         request_hide = Signal(object)
         request_restore = Signal()
+        alert_modal_ready = Signal(object)
+        grace_started = Signal(int)
+        grace_tick = Signal(int)
+        interruption_cleared = Signal()
 
         def __init__(self) -> None:
             super().__init__()
             self._stop_event = threading.Event()
             self._sync_event = threading.Event()
+            self._choice_event = threading.Event()
+            self._choice_lock = threading.Lock()
+            self._pending_choice: AlertAction | None = None
+            self.controller = InterruptionController(
+                grace_duration_seconds=grace_seconds,
+                grace_window_seconds=grace_window_seconds,
+                burst_window_seconds=grace_window_seconds,
+                burst_lock_threshold=burst_lock_threshold,
+            )
+            self._audio = SystemAudioController()
 
         def stop(self) -> None:
             self._stop_event.set()
             self._sync_event.set()
+            self._choice_event.set()
+
+        def cleanup_audio(self) -> None:
+            self._audio.restore()
 
         def ack_ui(self) -> None:
             self._sync_event.set()
+
+        def submit_user_choice(self, action: AlertAction) -> None:
+            """Thread-safe slot helper called from the Qt main thread on modal button click."""
+            with self._choice_lock:
+                self._pending_choice = action
+                self._choice_event.set()
+
+        def on_parent_pin_clicked(self) -> None:
+            print(
+                "[CODE-PARENT] Accès Code PIN parent demandé (branchement complet prévu dans US 2.2).",
+                flush=True,
+            )
 
         def _capture_with_exclusion(self, grab_fn: Any) -> Any:
             if not excluded:
@@ -338,6 +421,178 @@ def run_shield_with_blur(
                 self.request_restore.emit()
             return frame
 
+        def _recheck_multi_window_after_grace(
+            self,
+            sct: Any,
+            incident: AlertIncident,
+        ) -> bool:
+            """Run one fresh silent check at T+5s to see if unsafe content is still visible."""
+            visible_windows = list_visible_windows(exclude_pid=own_pid)
+            if not visible_windows:
+                return False
+            monitors = self._capture_with_exclusion(lambda: capture_monitors_bgra(sct))
+            if not monitors:
+                return False
+
+            # Prioritize the previously offending window/app first.
+            ordered = sorted(
+                visible_windows,
+                key=lambda w: (
+                    0
+                    if (w.pid == incident.pid and w.window_id == incident.window_id)
+                    else (1 if w.pid == incident.pid else 2)
+                ),
+            )
+            checked = 0
+            for win in ordered:
+                if checked >= max(2, max_inferences_per_tick):
+                    break
+                crop_rgb = crop_window_from_monitors(win, monitors)
+                if crop_rgb is None:
+                    continue
+                checked += 1
+                try:
+                    result = analyzer.analyze_frame(crop_rgb)
+                except Exception:
+                    traceback.print_exc()
+                    continue
+                print(
+                    _format_log_line(result, debug=debug, app_name=win.app_name),
+                    flush=True,
+                )
+                if result["is_unsafe"]:
+                    return True
+            return False
+
+        def _handle_confirmed_alert(
+            self,
+            incident: AlertIncident,
+            monitors: list[Any],
+            recheck_fn: Callable[[], bool],
+        ) -> None:
+            """Execute ADR-010 ALERT_PAUSED (0 % CPU) -> Quit or 5s Grace flow."""
+            if not self.controller.on_confirmed_alert(incident):
+                return
+
+            self.window_blurs_ready.emit([])
+            self.patches_ready.emit([])
+            muted = self._audio.mute_temporarily()
+            escalation = self.controller.escalation_level
+            if self.controller.state == ShieldState.PARENT_LOCKED:
+                print(
+                    f"[ALERTE-PARENT] Alerte #{self.controller.metrics.alert_count} "
+                    f"({incident.category}, {incident.app_name}) — rafale atteinte : "
+                    "événement anonymisé 'parent_burst_alert' émis (0 image), "
+                    "écran verrouillé jusqu'au Code PIN parent (0 % CPU).",
+                    flush=True,
+                )
+            else:
+                warn_tag = " [PRÉ-ALERTE PARENT]" if escalation == "warning" else ""
+                print(
+                    f"[PAUSE-BIENVEILLANTE]{warn_tag} Alerte #{self.controller.metrics.alert_count} "
+                    f"({incident.category}, {incident.app_name}) — floutage plein écran, "
+                    f"{'son coupé' if muted else 'son inchangé'}, IA en pause (0 % CPU).",
+                    flush=True,
+                )
+
+            with self._choice_lock:
+                self._pending_choice = None
+                self._choice_event.clear()
+
+            self.alert_modal_ready.emit(
+                AlertModalPayload(
+                    category=incident.category,
+                    app_name=incident.app_name,
+                    grace_attempts_remaining=self.controller.grace_attempts_remaining,
+                    max_grace_attempts=self.controller.max_grace_attempts,
+                    grace_duration_seconds=max(1, int(round(grace_seconds))),
+                    monitor_blurs=tuple(build_fullscreen_blur_payloads(monitors)),
+                    grace_block_reason=self.controller.grace_block_reason,
+                    escalation_level=escalation,
+                )
+            )
+
+            while not self._stop_event.is_set():
+                if not self._choice_event.wait(timeout=0.25):
+                    continue
+                with self._choice_lock:
+                    choice = self._pending_choice
+                    self._pending_choice = None
+                    self._choice_event.clear()
+
+                if choice == AlertAction.PARENT_PIN:
+                    # Invoked by US 2.2 once a valid Parent PIN unlocks PARENT_LOCKED or starts bypass.
+                    if self.controller.state == ShieldState.PARENT_LOCKED:
+                        target = self.controller.unlock_parent_lock()
+                        self.interruption_cleared.emit()
+                        if target is not None:
+                            close_offending_app(
+                                target.pid, target.app_name, target.window_id, own_pid=own_pid
+                            )
+                        self._audio.restore()
+                        self._stop_event.wait(0.4)
+                        return
+                    if self.controller.is_bypass_active():
+                        self.interruption_cleared.emit()
+                        self._audio.restore()
+                        return
+
+                if choice == AlertAction.QUIT_APP:
+                    target = self.controller.choose_quit()
+                    self.interruption_cleared.emit()
+                    if target is not None:
+                        res = close_offending_app(
+                            target.pid, target.app_name, target.window_id, own_pid=own_pid
+                        )
+                        print(f"[QUITTER] {res.app_name} -> {res.method} (ok={res.success})", flush=True)
+                    self._audio.restore()
+                    self._stop_event.wait(0.4)
+                    return
+
+                if choice == AlertAction.GRACE_5S and self.controller.choose_grace_5s():
+                    self._run_grace_window(recheck_fn)
+                    return
+
+            self.interruption_cleared.emit()
+            self._audio.restore()
+
+        def _run_grace_window(self, recheck_fn: Callable[[], bool]) -> None:
+            total_sec = max(1, int(math.ceil(grace_seconds)))
+            print(
+                f"[GRACE-5S] Délai de grâce {total_sec} s "
+                f"(essai {self.controller.grace_attempts_used}/{self.controller.max_grace_attempts}).",
+                flush=True,
+            )
+            self.grace_started.emit(total_sec)
+            last_shown = total_sec
+            while not self._stop_event.is_set() and not self.controller.is_grace_expired():
+                rem = self.controller.grace_seconds_remaining
+                sec_display = max(1, int(math.ceil(rem)))
+                if sec_display != last_shown:
+                    last_shown = sec_display
+                    self.grace_tick.emit(sec_display)
+                self._stop_event.wait(min(0.25, max(0.05, rem)))
+
+            self.interruption_cleared.emit()
+            if self._stop_event.is_set():
+                self._audio.restore()
+                return
+
+            outcome, target = self.controller.complete_grace_check(still_unsafe=recheck_fn())
+            if outcome == "resolved":
+                print("[AUTO-RÉGULATION] Écran redevenu sain après 5 s — reprise.", flush=True)
+            elif outcome == "auto_close" and target is not None:
+                res = close_offending_app(
+                    target.pid, target.app_name, target.window_id, own_pid=own_pid
+                )
+                print(
+                    f"[GRACE-5S] Alerte persistante à T+{total_sec}s -> "
+                    f"fermeture auto {res.app_name} ({res.method}, ok={res.success}).",
+                    flush=True,
+                )
+                self._stop_event.wait(0.4)
+            self._audio.restore()
+
         def _run_multi_window_loop(self, sct: Any, interval: float) -> None:
             eco = EcoSleepController(base_interval=interval, idle_timeout=idle_timeout)
             window_states: dict[tuple[int, int, str], _WindowShieldState] = {}
@@ -348,6 +603,15 @@ def run_shield_with_blur(
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
                 tick += 1
+
+                # Parent PIN 15-min bypass hook (US 2.2) — 0 % CPU passive wait.
+                if self.controller.is_bypass_active():
+                    if window_states or last_emitted_sig:
+                        window_states.clear()
+                        last_emitted_sig = ()
+                        self.window_blurs_ready.emit([])
+                    self._stop_event.wait(1.0)
+                    continue
 
                 decision = eco.evaluate()
                 _log_eco_transition(decision, fps=fps)
@@ -412,6 +676,7 @@ def run_shield_with_blur(
 
                 eco.observe_frame_change(bool(candidates))
 
+                triggered_incident: AlertIncident | None = None
                 if candidates:
                     was_all_idle = False
                     # Round-robin fairness: brand-new (-1) & longest-unscanned windows go first.
@@ -437,6 +702,15 @@ def run_shield_with_blur(
                             top_score = (
                                 float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
                             )
+                            if use_calming_modal:
+                                triggered_incident = AlertIncident(
+                                    category=result["category"],
+                                    score=top_score,
+                                    pid=win.pid,
+                                    app_name=win.app_name,
+                                    window_id=win.window_id,
+                                )
+                                break
                             built = build_window_blur_payload(
                                 frame_rgb=crop_rgb,
                                 geometry=win.geometry,
@@ -461,8 +735,26 @@ def run_shield_with_blur(
                     )
                     was_all_idle = True
 
-                # Build active blur payloads with Z-order occlusion rects so foreground safe
-                # windows remain sharp while background unsafe windows stay blurred.
+                if triggered_incident is not None and use_calming_modal:
+                    incident_ref = triggered_incident
+                    self._handle_confirmed_alert(
+                        incident=incident_ref,
+                        monitors=monitors,
+                        recheck_fn=lambda: self._recheck_multi_window_after_grace(
+                            sct, incident_ref
+                        ),
+                    )
+                    window_states.clear()
+                    last_emitted_sig = ()
+                    was_all_idle = False
+                    continue
+
+                if use_calming_modal:
+                    elapsed = time.perf_counter() - loop_start
+                    self._stop_event.wait(max(0.0, decision.wait_seconds - elapsed))
+                    continue
+
+                # Passive EPIC 1 multi-window overlay mode (--passive-blur / --box-only).
                 payloads: list[WindowBlurPayload] = []
                 for idx, win in enumerate(visible_windows):
                     state = window_states.get(win.identity)
@@ -514,6 +806,14 @@ def run_shield_with_blur(
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
 
+                if self.controller.is_bypass_active():
+                    if last_patches or hysteresis.active:
+                        hysteresis.reset()
+                        last_patches = []
+                        self.patches_ready.emit([])
+                    self._stop_event.wait(1.0)
+                    continue
+
                 decision = eco.evaluate()
                 _log_eco_transition(decision, fps=fps)
                 if decision.mode == PowerMode.SUSPENDED:
@@ -548,6 +848,36 @@ def run_shield_with_blur(
                 last_frame_rgb = frame_rgb
                 should_blur = hysteresis.update(result)
                 print(_format_log_line(result, debug=debug), flush=True)
+
+                if should_blur and use_calming_modal:
+                    active_win = get_active_window(exclude_pid=own_pid)
+                    top_score = float(result["alerts"][0]["score"]) if result["alerts"] else 0.0
+                    incident = AlertIncident(
+                        category=result["category"],
+                        score=top_score,
+                        pid=active_win.pid if active_win else 0,
+                        app_name=active_win.app_name if active_win else "",
+                        window_id=active_win.window_id if active_win else 0,
+                    )
+                    monitors = self._capture_with_exclusion(lambda: capture_monitors_bgra(sct))
+
+                    def _recheck_fullscreen() -> bool:
+                        fresh = self._capture_with_exclusion(
+                            lambda: capture_resized_rgb(sct, monitor)
+                        )
+                        res_check = analyzer.analyze_frame(fresh)
+                        print(_format_log_line(res_check, debug=debug), flush=True)
+                        return bool(res_check["is_unsafe"])
+
+                    self._handle_confirmed_alert(
+                        incident=incident,
+                        monitors=monitors,
+                        recheck_fn=_recheck_fullscreen,
+                    )
+                    hysteresis.reset()
+                    last_frame_rgb = None
+                    last_patches = []
+                    continue
 
                 if should_blur:
                     if result["is_unsafe"] and result["regions"]:
@@ -592,13 +922,41 @@ def run_shield_with_blur(
         overlay.widget.restore_after_capture,
         Qt.ConnectionType.QueuedConnection,
     )
+    if interruption_ui is not None:
+        worker.alert_modal_ready.connect(
+            interruption_ui.show_alert,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.grace_started.connect(
+            interruption_ui.show_grace_countdown,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.grace_tick.connect(
+            interruption_ui.update_grace_countdown,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.interruption_cleared.connect(
+            interruption_ui.hide_all,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        interruption_ui.quit_requested.connect(
+            lambda: worker.submit_user_choice(AlertAction.QUIT_APP)
+        )
+        interruption_ui.grace_requested.connect(
+            lambda: worker.submit_user_choice(AlertAction.GRACE_5S)
+        )
+        interruption_ui.parent_pin_requested.connect(worker.on_parent_pin_clicked)
+
     worker_thread.started.connect(worker.run)
 
     # Allow Ctrl+C (SIGINT) to terminate the Qt event loop cleanly on all OSes.
     def _handle_sigint(*_args: object) -> None:
         print("\nArrêt de SafeVision.")
         worker.stop()
+        worker.cleanup_audio()
         overlay.clear()
+        if interruption_ui is not None:
+            interruption_ui.shutdown()
         app.quit()
 
     signal.signal(signal.SIGINT, _handle_sigint)
@@ -613,14 +971,19 @@ def run_shield_with_blur(
         worker.stop()
         worker_thread.quit()
         worker_thread.wait(2000)
+        worker.cleanup_audio()
         overlay.clear()
+        if interruption_ui is not None:
+            interruption_ui.shutdown()
+        if use_calming_modal:
+            print(_format_session_summary(worker.controller.metrics), flush=True)
 
 
 def main() -> None:
     """CLI entry point for SafeVision Core Shield."""
     available_models = list_models()
     parser = argparse.ArgumentParser(
-        description="SafeVision Core Shield — détection locale ONNX, multi-fenêtres & éco-veille"
+        description="SafeVision Core Shield — détection locale ONNX, modale d'apaisement & éco-veille"
     )
     parser.add_argument(
         "--model",
@@ -639,12 +1002,44 @@ def main() -> None:
     parser.add_argument(
         "--blur",
         action="store_true",
-        help="Activer le floutage PySide6 multi-fenêtres (toutes les fenêtres visibles, 0 ms si fixe)",
+        help="Activer la protection visuelle PySide6 + modale d'apaisement (US 2.1)",
+    )
+    parser.add_argument(
+        "--passive-blur",
+        action="store_true",
+        help="Mode diagnostic EPIC 1 : floutage click-through multi-fenêtres sans modale ni mute",
+    )
+    parser.add_argument(
+        "--grace-seconds",
+        type=float,
+        default=DEFAULT_GRACE_DURATION_SECONDS,
+        help=(
+            "Durée en secondes du délai de grâce '5 s pour quitter' "
+            f"(défaut: {int(DEFAULT_GRACE_DURATION_SECONDS)})"
+        ),
+    )
+    parser.add_argument(
+        "--grace-window",
+        type=float,
+        default=DEFAULT_GRACE_WINDOW_SECONDS,
+        help=(
+            "Fenêtre glissante anti-spam (secondes) limitant à 2 essais '5 s' "
+            f"(défaut: {int(DEFAULT_GRACE_WINDOW_SECONDS)})"
+        ),
+    )
+    parser.add_argument(
+        "--burst-limit",
+        type=int,
+        default=DEFAULT_BURST_LOCK_THRESHOLD,
+        help=(
+            "Nombre d'alertes dans la fenêtre anti-spam avant envoi d'alerte parent "
+            f"& verrouillage PIN (pré-alerte à N-1, défaut: {DEFAULT_BURST_LOCK_THRESHOLD})"
+        ),
     )
     parser.add_argument(
         "--box-only",
         action="store_true",
-        help="Afficher uniquement un cadre coloré (sans flou) autour des fenêtres / zones détectées",
+        help="Afficher uniquement un cadre coloré (sans flou ni modale) autour des zones détectées",
     )
     parser.add_argument(
         "--fullscreen-scan",
@@ -687,17 +1082,21 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.blur or args.box_only:
+    if args.blur or args.passive_blur or args.box_only:
         run_shield_with_blur(
             model_name=args.model,
             profile=args.profile,
             debug=args.debug,
-            box_only=args.box_only and not args.blur,
+            box_only=args.box_only and not (args.blur or args.passive_blur),
             zones=args.zones,
             fullscreen_scan=args.fullscreen_scan,
             diff_threshold=args.diff_threshold,
             idle_timeout=args.idle_timeout,
             max_inferences_per_tick=args.max_analyses,
+            calming_modal=not args.passive_blur,
+            grace_seconds=args.grace_seconds,
+            grace_window_seconds=args.grace_window,
+            burst_lock_threshold=args.burst_limit,
         )
     else:
         run_shield(
