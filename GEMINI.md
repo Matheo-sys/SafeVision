@@ -19,7 +19,7 @@
 ## 2. Stack Technique
 - **Agent Desktop (Client lourd — `agent/`) :** **Python 3.13** (`mss`, `Pillow`, `NumPy`, **PySide6 / Qt 6** cross-platform Win/Mac/Linux) + Inférence locale **ONNX Runtime** (`CoreMLExecutionProvider` / `CPUExecutionProvider`) avec registre pluggable ONNX pur (**`siglip2`** par défaut, **`clip`** mode rapide `< 30 ms`).
 - **Frontend Web & Portail TV :** React.js + TypeScript.
-- **Backend API :** FastAPI (Python) ou NestJS (Node.js/TypeScript) *(à verrouiller)*.
+- **Backend API :** **FastAPI (Python 3.13)** *(verrouillé — `ADR-021`)*.
 - **Base de données :** PostgreSQL.
 - **Paiement & DevOps :** Stripe (SaaS), Docker, GitHub Actions / GitLab CI.
 

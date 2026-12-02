@@ -13,7 +13,7 @@ SafeVision repose sur une architecture hybride **Edge-First / Local-First** :
 
 ```text
 [ Appareil Utilisateur (PC / Mac) ]                [ Cloud SafeVision ]
-  ├── Capture (2-4 FPS)                            ├── API REST (FastAPI / NestJS)
+  ├── Capture (2-4 FPS)                            ├── API REST (FastAPI / Python 3.13)
   ├── Inférence ONNX Locale  ──(Aucune image)──X   ├── PostgreSQL (Comptes, Logs texte)
   ├── Overlay Flou + Mute                          ├── Stripe (Abonnements SaaS)
   └── UI Locale (Pause, Quiz, SafeRecovery)        └── Stockage OTA (Modèles .onnx, Quiz .json)

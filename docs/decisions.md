@@ -403,6 +403,34 @@
 - **Justification & mesures :** Résistance élevée aux attaques GPU/ASIC (~32 Mo RAM, ~40 ms/essai), zéro dépendance pip supplémentaire, zéro secret dans le dépôt Git, et couverture complète par tests unitaires + UI Qt offscreen.
 - **Conséquences & compromis :** L'envoi effectif de l'e-mail sur `pin_bruteforce_attempt` et la synchronisation du hash maître depuis le compte parent seront branchés lors du Sprint 2 Backend (`EPIC 3`).
 
+---
+
+## ADR-021 — Verrouillage du Backend API en FastAPI (Python 3.13) & réorganisation du backlog Sprint 2
+- **Date :** 02/12/2026
+- **Statut :** Validée
+- **Périmètre :** `api`, `web`, `agent`, `docs`, `Trello SAFEVISION`
+- **Contexte :** Après la clôture de `US 2.1` et `US 2.2` côté agent Desktop, deux questions structurantes se posaient avant de lancer les rituels de quiz (`US 2.3` / `US 2.4`) et la plateforme web :
+  1. Verrouiller définitivement le framework Backend (`FastAPI` vs `NestJS`).
+  2. Réordonner le backlog Trello pour éviter de coder les quiz Desktop sur des données factices alors que les profils enfants (`daily_limit_min`), le PIN maître, les thématiques de quiz et les alertes parent dépendent de l'API et du Dashboard Parent.
+- **Options étudiées :**
+  1. **NestJS (TypeScript) :** partage de types avec React, mais introduit un second runtime serveur (`Node.js`) en plus de Python 3.13 déjà maîtrisé sur l'agent Desktop.
+  2. **FastAPI (Python 3.13) + PostgreSQL :** langage unifié Python 3.13 entre `agent/` et `apps/api/`, validation stricte **Pydantic v2** (garantissant côté API le rejet systématique de tout champ média/binaire pour l'invariant Privacy by Design), documentation OpenAPI/Swagger auto-générée, hautes performances `async`, et réutilisation directe des conventions de hashage sécurité OWASP (`scrypt`/Argon2).
+- **Décision retenue :** Option 2 (**FastAPI + Python 3.13 + PostgreSQL**) et réorganisation du tableau Trello **`SAFEVISION`** dans l'ordre d'exécution logique :
+  1. **Socle Backend & Dashboard Parent (`US 3.1` → `US 3.5`) AVANT les quiz Desktop (`US 2.3` → `US 2.4`) :**
+     - `US 3.1` *(nouvelle)* : Socle Backend FastAPI, PostgreSQL, Auth Parent (JWT) & PIN Maître.
+     - `US 3.2` *(ex `3.1`)* : Dashboard Parent React/TS — Création & gestion des profils Enfants (`daily_limit_min`, sensibilité IA, heure d'Extinction Calme).
+     - `US 3.3` *(nouvelle)* : Synchronisation Agent ↔ API (télémétrie RGPD 0 image, alertes e-mail `pin_bruteforce_attempt` & `parent_burst_alert`, profil actif).
+     - `US 3.4` *(ex `3.2`)* : Journal de bord Parent (Privacy-Friendly, 0 image, seuil `> 30 alertes`).
+     - `US 3.5` *(ex `3.3`)* : Configuration des Thématiques & Banques de Quiz (`/api/quizzes/sync`).
+  2. **Rituels Desktop, filtrage & Plateforme Web Kids (`US 2.3` → `US 2.7`) :**
+     - `US 2.3` & `US 2.4` restent dans l'**agent Desktop PySide6** (écrans verrouillants natifs non contournables + cache JSON hors-ligne synchronisé depuis FastAPI).
+     - `US 2.5` : Bloqueur de sites & Liste noire/blanche parentale (filtrage local sans historique envoyé au serveur).
+     - `US 2.6` *(nouvelle, alignée Stitch)* : Espace Web **SafeVision Kids** (Apprentissage, Étoiles & Découverte) en React + TypeScript.
+     - `US 2.7` *(nouvelle, alignée Stitch)* : Menu d'**Accessibilité & Confort Numérique** (dyslexie, taille texte, contraste doux) persisté par profil.
+- **Justification & mesures :** Un seul écosystème Python 3.13 côté agent + backend, zéro donnée factice jetable lors du développement des quiz `US 2.3`/`US 2.4`, couverture 100 % des écrans Stitch et aucune carte sans critères d'acceptation (`US 5.1` et `US 2.5` complétées).
+- **Conséquences & compromis :** La prochaine User Story à développer est désormais **`US 3.1`** (`apps/api/` + Docker PostgreSQL) plutôt que `US 2.3`.
+
+
 
 
 
