@@ -27,6 +27,7 @@ DEFAULT_DIFF_GRID_SIZE: int = 64
 MAX_WINDOW_CAPTURE_WIDTH: int = 640
 MIN_VISIBLE_WINDOW_RATIO: float = 0.05
 MAX_TRACKED_WINDOWS: int = 12
+OCCLUSION_MASK_RGB: tuple[int, int, int] = (240, 242, 246)
 
 _MACOS_IGNORED_OWNERS: frozenset[str] = frozenset(
     {
@@ -529,8 +530,14 @@ def crop_window_from_monitors(
     window: ActiveWindow,
     monitors: Sequence[MonitorSnapshot],
     max_width: int = MAX_WINDOW_CAPTURE_WIDTH,
+    occluding_windows: Sequence[ActiveWindow] = (),
 ) -> NDArray[np.uint8] | None:
-    """Slice ``window`` in RAM from the best-overlapping monitor snapshot (Retina-safe)."""
+    """Slice ``window`` in RAM from the best-overlapping monitor snapshot (Retina-safe).
+
+    When ``occluding_windows`` (higher Z-order windows sitting in front of ``window``)
+    are provided, their overlapping pixels are masked with neutral gray so foreground
+    windows (e.g. a parent-bypassed app) never bleed into background window classification.
+    """
     best_mon: MonitorSnapshot | None = None
     best_area = 0
     best_rect = (0, 0, 0, 0)
@@ -575,7 +582,28 @@ def crop_window_from_monitors(
         resized = Image.fromarray(rgb, mode="RGB").resize(
             (max_width, target_h), Image.Resampling.BILINEAR
         )
-        rgb = np.ascontiguousarray(np.asarray(resized, dtype=np.uint8))
+        rgb = np.array(resized, dtype=np.uint8, copy=True)
+
+    if occluding_windows and ix2 > ix1 and iy2 > iy1:
+        if not rgb.flags.writeable:
+            rgb = rgb.copy()
+        ch, cw = rgb.shape[:2]
+        sx = cw / float(ix2 - ix1)
+        sy = ch / float(iy2 - iy1)
+        for front in occluding_windows:
+            ox1 = max(ix1, front.x)
+            oy1 = max(iy1, front.y)
+            ox2 = min(ix2, front.x + front.width)
+            oy2 = min(iy2, front.y + front.height)
+            if ox2 <= ox1 or oy2 <= oy1:
+                continue
+            rx1 = max(0, min(cw, int(round((ox1 - ix1) * sx))))
+            ry1 = max(0, min(ch, int(round((oy1 - iy1) * sy))))
+            rx2 = max(rx1, min(cw, int(round((ox2 - ix1) * sx))))
+            ry2 = max(ry1, min(ch, int(round((oy2 - iy1) * sy))))
+            if rx2 > rx1 and ry2 > ry1:
+                rgb[ry1:ry2, rx1:rx2] = OCCLUSION_MASK_RGB
+
     return rgb
 
 

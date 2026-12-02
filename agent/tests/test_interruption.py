@@ -241,27 +241,42 @@ class InterruptionStateMachineTests(unittest.TestCase):
         self.assertEqual(ctrl.recent_burst_alert_count, 0)
         self.assertEqual(ctrl.metrics.incidents[-1].action_taken, "parent_lock_unlocked")
 
-    def test_us22_parent_bypass_15m_blocks_alerts_and_supports_early_cancel(self) -> None:
+    def test_us22_parent_bypass_15m_scoped_to_offending_processes_and_early_cancel(self) -> None:
         clock = _FakeClock()
         ctrl = InterruptionController(clock=clock)
-        incident = AlertIncident(category="adult_explicit", score=0.92, pid=7000, app_name="Safari")
+        preview = AlertIncident(category="adult_explicit", score=0.92, pid=7000, app_name="Aperçu")
+        roblox = AlertIncident(category="gore", score=0.90, pid=8000, app_name="Roblox")
 
-        ctrl.on_confirmed_alert(incident)
+        # Parent pauses Aperçu (pid=7000) for 15 min -> Aperçu is bypassed, Roblox stays guarded!
+        ctrl.on_confirmed_alert(preview)
         ctrl.start_parent_bypass(duration_seconds=900.0)
-        self.assertEqual(ctrl.state, ShieldState.PARENT_BYPASS_15M)
-        self.assertTrue(ctrl.is_bypass_active())
-        self.assertFalse(ctrl.on_confirmed_alert(incident))
-
-        # Early reactivation by parent
-        ctrl.cancel_parent_bypass()
         self.assertEqual(ctrl.state, ShieldState.MONITORING)
-        self.assertFalse(ctrl.is_bypass_active())
+        self.assertTrue(ctrl.is_process_bypassed(7000))
+        self.assertFalse(ctrl.is_process_bypassed(8000))
+        self.assertFalse(ctrl.on_confirmed_alert(preview))
+        self.assertEqual(ctrl.bypass_scope_label(), "Aperçu")
 
-        # Expiration after 15 minutes
+        # Alert on a DIFFERENT process (Roblox) MUST still trigger immediately!
+        self.assertTrue(ctrl.on_confirmed_alert(roblox))
+        self.assertEqual(ctrl.state, ShieldState.ALERT_PAUSED)
+        # Parent also pauses Roblox -> both processes are tracked simultaneously.
+        ctrl.start_parent_bypass(duration_seconds=900.0)
+        self.assertTrue(ctrl.is_process_bypassed(7000))
+        self.assertTrue(ctrl.is_process_bypassed(8000))
+        self.assertEqual(ctrl.bypass_scope_label(), "2 apps")
+
+        # Early reactivation by parent cancels all scoped bypasses immediately.
+        ctrl.cancel_parent_bypass()
+        self.assertFalse(ctrl.has_active_process_bypasses())
+        self.assertFalse(ctrl.is_process_bypassed(7000))
+        self.assertFalse(ctrl.is_process_bypassed(8000))
+
+        # Expiration after 15 minutes restores monitoring automatically.
+        ctrl.on_confirmed_alert(preview)
         ctrl.start_parent_bypass(duration_seconds=900.0)
         clock.advance(901.0)
-        self.assertFalse(ctrl.is_bypass_active())
-        self.assertEqual(ctrl.state, ShieldState.MONITORING)
+        self.assertFalse(ctrl.is_process_bypassed(7000))
+        self.assertFalse(ctrl.has_active_process_bypasses())
 
     def test_us22_pin_bruteforce_event_recorded_anonymously(self) -> None:
         ctrl = InterruptionController()
@@ -488,12 +503,12 @@ class CalmingModalOffscreenUiTests(unittest.TestCase):
             ui.modal.keyPressEvent(esc_ev)
             self.assertTrue(ui.modal.isVisible())
 
-            # Clicking Parent PIN opens the placeholder sub-view without closing.
+            # Clicking Parent PIN opens the numeric keypad sub-view without closing.
             pin_signals: list[bool] = []
             ui.parent_pin_requested.connect(lambda: pin_signals.append(True))
             ui.modal.parent_pin_button.click()
             self.assertEqual(len(pin_signals), 1)
-            self.assertIs(ui.modal._stack.currentWidget(), ui.modal._pin_placeholder_page)
+            self.assertIs(ui.modal._stack.currentWidget(), ui.modal.pin_keypad)
             ui.modal.back_from_pin_button.click()
             self.assertIs(ui.modal._stack.currentWidget(), ui.modal._main_page)
 

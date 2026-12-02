@@ -186,4 +186,71 @@ def build_modal_qss() -> str:
         font-size: 13px;
         font-weight: 700;
     }}
+    QLabel#pinDots {{
+        background-color: #f0f3ff;
+        color: #111c2d;
+        border: 1.5px solid #d8e3fb;
+        border-radius: 16px;
+        padding: 10px 20px;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: 8px;
+    }}
+    QLabel#pinFeedback {{
+        color: #9a3412;
+        background-color: #fff7ed;
+        border: 1px solid #fed7aa;
+        border-radius: 12px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QPushButton#pinKeyBtn {{
+        background-color: #f0f3ff;
+        color: #111c2d;
+        border: 1.5px solid #d8e3fb;
+        border-radius: 16px;
+        font-size: 19px;
+        font-weight: 700;
+    }}
+    QPushButton#pinKeyBtn:hover {{ background-color: #dee8ff; }}
+    QPushButton#pinKeyBtn:pressed {{ background-color: #cce5ff; }}
+    QPushButton#pinKeyBtn:disabled {{
+        background-color: #eef2f6;
+        color: #9aa4b2;
+        border-color: #dce3ec;
+    }}
+    QPushButton#pinConfirmBtn {{
+        background-color: #006c49;
+        color: #ffffff;
+        border: none;
+        border-radius: 16px;
+        font-size: 18px;
+        font-weight: 700;
+    }}
+    QPushButton#pinConfirmBtn:hover {{ background-color: #005236; }}
+    QPushButton#pinConfirmBtn:disabled {{
+        background-color: #cbd5e1;
+        color: #ffffff;
+    }}
+    QFrame#bypassBadgeFrame {{
+        background-color: rgba(255, 255, 255, 244);
+        border: 1.5px solid #93ccff;
+        border-radius: 20px;
+    }}
+    QLabel#bypassBadgeText {{
+        color: #004b73;
+        font-size: 13px;
+        font-weight: 700;
+    }}
+    QPushButton#bypassReactivateBtn {{
+        background-color: #006c49;
+        color: #ffffff;
+        border: none;
+        border-radius: 12px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QPushButton#bypassReactivateBtn:hover {{ background-color: #005236; }}
     """
