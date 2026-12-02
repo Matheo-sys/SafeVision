@@ -15,14 +15,19 @@ import ctypes
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from core.base import RegionBox
 from numpy.typing import NDArray
 from PIL import Image, ImageFilter
 
+if TYPE_CHECKING:
+    from .window_tracker import MonitorSnapshot
+
 DEFAULT_BLUR_RADIUS: float = 22.0
 WINDOW_BLUR_RADIUS: float = 28.0
+FULLSCREEN_BLUR_RADIUS: float = 30.0
 
 _CATEGORY_LABELS_FR: dict[str, str] = {
     "adult": "Contenu réservé aux adultes",
@@ -114,8 +119,54 @@ def build_window_blur_payload(
     )
 
 
-def apply_capture_exclusion(win_id: int, platform_name: str = "") -> bool:
-    """Exclude the overlay window from OS screen capture so mss avoids flickering.
+@dataclass(frozen=True)
+class MonitorBlurPayload:
+    """In-RAM blurred full-monitor backdrop snapshot for ALERT_PAUSED (ADR-010)."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    blurred_rgb: NDArray[np.uint8]
+
+
+def build_fullscreen_blur_payloads(
+    monitors: Sequence[MonitorSnapshot],
+    blur_radius: float = FULLSCREEN_BLUR_RADIUS,
+    max_width: int = 320,
+) -> list[MonitorBlurPayload]:
+    """Blur every connected monitor snapshot strictly in RAM for full-screen protection."""
+    payloads: list[MonitorBlurPayload] = []
+    for mon in monitors:
+        if mon.width <= 0 or mon.height <= 0 or mon.bgra.size == 0:
+            continue
+        pix_h, pix_w = mon.bgra.shape[:2]
+        step = max(1, pix_w // max_width)
+        rgb = np.ascontiguousarray(mon.bgra[::step, ::step, 2::-1])
+        img = Image.fromarray(rgb, mode="RGB")
+        if img.width > max_width or img.height > max_width:
+            img.thumbnail((max_width, max_width), Image.Resampling.BILINEAR)
+        blurred = img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        payloads.append(
+            MonitorBlurPayload(
+                x=mon.left,
+                y=mon.top,
+                width=mon.width,
+                height=mon.height,
+                blurred_rgb=np.ascontiguousarray(np.asarray(blurred, dtype=np.uint8)),
+            )
+        )
+    return payloads
+
+
+def apply_capture_exclusion(
+    win_id: int,
+    platform_name: str = "",
+    *,
+    click_through: bool = True,
+    window_level: int = 25,
+) -> bool:
+    """Exclude the overlay/modal window from OS screen capture so mss avoids flickering.
 
     Returns True when native OS capture exclusion is active (macOS / Windows),
     or False on platforms requiring a hide/show fallback around capture (Linux/offscreen).
@@ -160,20 +211,23 @@ def apply_capture_exclusion(win_id: int, platform_name: str = "") -> bool:
             if not ns_window:
                 return False
 
-            # NSWindowSharingNone (0) hides the overlay from mss/CGWindowListCreateImage
+            # NSWindowSharingNone (0) hides the surface from mss/CGWindowListCreateImage
             # while keeping it visible to the user's eyes.
             msg_send_ulong(ns_window, sel_register(b"setSharingType:"), 0)
 
-            # Keep visible even when Safari/Chrome/Roblox/Preview is the active app.
+            # Keep visible even when another app is active.
             msg_send_bool(ns_window, sel_register(b"setHidesOnDeactivate:"), False)
 
-            # Native click-through so switching images/tabs works seamlessly under the blur.
-            msg_send_bool(ns_window, sel_register(b"setIgnoresMouseEvents:"), True)
+            # Remove macOS native rectangular window shadow around frameless/rounded surfaces.
+            msg_send_bool(ns_window, sel_register(b"setHasShadow:"), False)
 
-            # Float above normal & fullscreen windows (NSStatusWindowLevel = 25).
-            msg_send_long(ns_window, sel_register(b"setLevel:"), 25)
+            # Click-through for passive blur/countdown, interactive for blocking backdrop/modal.
+            msg_send_bool(ns_window, sel_register(b"setIgnoresMouseEvents:"), click_through)
 
-            # Allow overlay above fullscreen apps & across Spaces (CanJoinAllSpaces | FullScreenAuxiliary).
+            # Float above normal & fullscreen windows (NSStatusWindowLevel = 25, modal = 26).
+            msg_send_long(ns_window, sel_register(b"setLevel:"), window_level)
+
+            # Allow surface above fullscreen apps & across Spaces (CanJoinAllSpaces | FullScreenAuxiliary).
             behavior = (1 << 0) | (1 << 8)
             msg_send_ulong(
                 ns_window,

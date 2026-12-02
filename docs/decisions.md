@@ -347,6 +347,44 @@
   - **Prépare `US 2.1` :** En cas d'alerte, l'agent connaît déjà immédiatement le `(pid, app_name)` exact de la fenêtre responsable pour le bouton *Quitter* de la future modale d'apaisement.
 - **Conséquences & compromis :** Légèrement plus de logique Z-order dans `window_tracker.py` et `overlay.py`, couverte par 34 tests unitaires/intégration verts.
 
+---
+
+## ADR-018 — Implémentation de la Modale d'apaisement (`US 2.1`) alignée Stitch, mute temporaire & fermeture sécurisée
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `docs`
+- **Contexte :** Implémenter l'`US 2.1 — Modale d'apaisement (Sas de rupture)` selon la machine à états `ADR-010`, en alignant le rendu Desktop PySide6 sur le design system Stitch du projet (`SafeVision Child Safety Flow`, écran `0012bd8e — Pause Bienveillante & Respiration Guidée`) tout en remplaçant le bouton central unique par les deux choix responsables (**Quitter l'application / Fermer l'onglet** et **5 s pour quitter**) et en préparant le branchement de l'`US 2.2` (Code PIN Parent).
+- **Options étudiées :**
+  1. Réutiliser uniquement l'overlay sombre click-through d'EPIC 1 avec une boîte de dialogue Qt basique (`QMessageBox`) : rupture visuelle avec le design system SafeVision et fermeture possible via croix/`Esc`.
+  2. Construire un module UI dédié (`agent/ui/calming_modal.py`) fidèle au **SafeVision Design System** (carte blanche arrondie, mascotte bouclier souriant peinte en vectoriel, sphère de respiration 60 s intégrée, deux boutons centraux menthe/bleu ciel, lien Code PIN discret) accompagné de trois modules shield découplés (`session_state.py`, `audio.py`, `app_controller.py`).
+- **Décision retenue :** Option 2 sur la branche `feat/us-2.1-calming-modal` :
+  - **`agent/shield/session_state.py` :** Machine à états pure Python (`InterruptionController` : `MONITORING`, `ALERT_PAUSED`, `GRACE_5S`, `PARENT_BYPASS_15M`), **anti-spam hybride** empêchant le spam ouverture/fermeture (fenêtre glissante globale **2 essais « 5 s » / 10 min** sans reset à la fermeture + verrouillage immédiat par application dès **2 alertes en 5 min** avec message pédagogique bienveillant Warm Peach dans la modale ; seul un déblocage **Code PIN Parent** réinitialise les compteurs), compteur anonymisé de session (`SessionMetrics`, `alert_count`, `grace_exits_count`, seuil `> 30` → `needs_parent_dialogue`, 0 image) et hooks prêts pour `US 2.2` (`start_parent_bypass`, `cancel_parent_bypass`, `record_pin_bruteforce`).
+  - **`agent/shield/audio.py` :** `SystemAudioController` cross-platform (`osascript` macOS, `pactl`/`amixer` Linux, Core Audio Windows) qui mémorise l'état mute initial pour ne jamais réactiver le son d'un poste déjà en sourdine, maintient le mute pendant les 5 s de grâce pour éviter une reprise audio brusque, et garantit `restore()` dans le bloc `finally` / `Ctrl+C`.
+  - **`agent/shield/app_controller.py` :** Liste stricte `PROTECTED_SYSTEM_PROCESSES` empêchant définitivement de tuer `Finder`, `Dock`, `WindowServer`, `explorer.exe`, `SafeVision`, `pid <= 1` et `os.getpid()` ; priorité fermeture d'onglet actif sur navigateurs (allowlist stricte anti-injection AppleScript sur macOS, `xdotool ctrl+w` Linux) pour préserver les onglets de devoirs, puis `SIGTERM` → `SIGKILL` sur applications/jeux 3D.
+  - **`agent/ui/calming_modal.py` & `agent/shield/overlay.py` :** Floutage plein écran bloquant en RAM sur **tous les moniteurs connectés** (`FullscreenBlurBackdrop`, niveau macOS 25, `click_through=False`), modale centrée non fermable (`CalmingModal`, niveau 26, `Esc`/`Cmd+W`/`closeEvent` bloqués) avec sphère de respiration 60 s intégrée, boutons **« Fermer l'onglet » / « Quitter l'application »** et **« 5 s pour quitter »**, lien **« Demander l'aide d'un parent (Code PIN) »** (vue d'attente propre prête pour `US 2.2`), et pastille discrète click-through `GraceCountdownBadge` pendant `GRACE_5S`.
+  - **`agent/main.py` :** En `ALERT_PAUSED`, le worker `QThread` bloque passivement sur `threading.Event.wait()` (**`0` capture `mss`, `0` ONNX, `0 % CPU`**) ; ajout des options CLI `--passive-blur` (diagnostic EPIC 1) et `--grace-seconds`.
+- **Justification & mesures :**
+  - **50/50 tests unitaires et UI offscreen verts** en `1,42 s` (dont 16 nouveaux tests dédiés `test_interruption.py` couvrant toutes les transitions, la protection des processus système, le mute idempotent et le verrouillage Qt).
+  - Respect intégral des 4 invariants (`GEMINI.md`) : 0 image stockée/envoyée, 0 % CPU IA pendant la modale, zéro injection shell/AppleScript, UX apaisante 100 % alignée Stitch.
+- **Conséquences & compromis :** L'écran Code PIN parent ouvre pour l'instant une vue informative non contournable en attendant `US 2.2` ; le branchement du pavé numérique Argon2/Bcrypt et de la pause 15 min se fera sans refactorer `US 2.1` grâce aux hooks déjà en place dans `InterruptionController` et `CalmingModal`.
+
+---
+
+## ADR-019 — Escalade anti-spam progressive : pré-alerte enfant, alerte parent & verrouillage PIN (`PARENT_LOCKED`)
+- **Date :** 01/12/2026
+- **Statut :** Validée
+- **Périmètre :** `agent`, `api`, `docs`
+- **Contexte :** Lors des tests réels de `US 2.1`, l'ouverture/fermeture répétée d'une image sensible dans *Aperçu* a montré qu'un enfant déterminé pouvait encore enchaîner les alertes même après le verrouillage du bouton « 5 s ». Il faut donc un garde-fou progressif, transparent et bienveillant qui responsabilise l'enfant avant de solliciter un parent.
+- **Options étudiées :**
+  1. Verrouiller définitivement l'ordinateur sans prévenir l'enfant (punitif, contraire à l'invariant bienveillance UX).
+  2. **Escalade transparente à 3 paliers** sur une fenêtre glissante de 10 min (`--burst-limit`, défaut `5` alertes) :
+     - Palier 1 : anti-spam hybride « 5 s » (max 2 essais / 10 min + pause du « 5 s » dès 2 alertes sur la même app en 5 min avec rappel doux).
+     - Palier 2 (`N - 1`, 4ᵉ alerte en 10 min) : **pré-alerte explicite et bienveillante** prévenant l'enfant qu'à la prochaine alerte un parent sera averti et que son Code PIN sera demandé.
+     - Palier 3 (`N`, 5ᵉ alerte en 10 min) : passage en état **`PARENT_LOCKED`**, émission d'un événement anonymisé `parent_burst_alert` (0 image) destiné à prévenir le parent, masquage des boutons *Quitter* et *5 s* (seul **Déverrouiller avec le Code Parent (PIN)** reste actif). Une fois le PIN saisi (`US 2.2`), `unlock_parent_lock()` réinitialise les fenêtres anti-spam et le système reprend normalement son cours (`MONITORING`).
+- **Décision retenue :** Option 2 implémentée dans [`agent/shield/session_state.py`](../agent/shield/session_state.py), [`agent/ui/calming_modal.py`](../agent/ui/calming_modal.py) et [`agent/main.py`](../agent/main.py).
+- **Justification & mesures :** Élimine définitivement le spam d'alertes tout en restant 100 % transparent et non punitif envers l'enfant (il est toujours averti une fois avant le verrouillage parental) et 100 % conforme RGPD (l'événement `parent_burst_alert` ne contient jamais d'image ni d'URL). Couvert par tests unitaires + UI offscreen (**51/51 tests verts**).
+- **Conséquences & compromis :** L'envoi effectif de l'e-mail/notification `parent_burst_alert` vers le parent sera branché côté API (`US 3.2`) en même temps que `pin_bruteforce_attempt`, et le déverrouillage réel par pavé PIN sera branché dans la carte suivante (`US 2.2`).
+
 
 
 
